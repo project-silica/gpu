@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     name: Host tests & target purity
-    runs-on: self-hosted
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
