@@ -1,0 +1,338 @@
+diff --git a/include/EGL/eglplatform.h b/include/EGL/eglplatform.h
+index 6786afd..325ed71 100644
+--- a/include/EGL/eglplatform.h
++++ b/include/EGL/eglplatform.h
+@@ -139,7 +139,7 @@ typedef void              *EGLNativeDisplayType;
+ typedef khronos_uintptr_t  EGLNativePixmapType;
+ typedef khronos_uintptr_t  EGLNativeWindowType;
+ 
+-#elif defined(__Fuchsia__)
++#elif defined(__Fuchsia__) || defined(__silica__)
+ 
+ typedef void              *EGLNativeDisplayType;
+ typedef khronos_uintptr_t  EGLNativePixmapType;
+diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
+index 4e4f7c2..413c05e 100644
+--- a/include/drm-uapi/drm.h
++++ b/include/drm-uapi/drm.h
+@@ -44,7 +44,9 @@ typedef unsigned int drm_handle_t;
+ #else /* One of the BSDs */
+ 
+ #include <stdint.h>
++#ifndef __silica__
+ #include <sys/ioccom.h>
++#endif
+ #include <sys/types.h>
+ typedef int8_t   __s8;
+ typedef uint8_t  __u8;
+diff --git a/meson.build b/meson.build
+index 933710e..92f14d6 100644
+--- a/meson.build
++++ b/meson.build
+@@ -326,7 +326,7 @@ with_vdrm = [
+ ].contains(true)
+ 
+ with_dri = false
+-if with_gallium and system_has_kms_drm
++if with_gallium and (system_has_kms_drm or host_machine.system() == 'silica')
+   _glx = get_option('glx')
+   _egl = get_option('egl')
+   if _glx == 'dri' or _egl.enabled() or (_glx == 'disabled' and _egl.allowed())
+@@ -598,7 +598,7 @@ if with_vulkan_icd_dir == ''
+   with_vulkan_icd_dir = join_paths(get_option('datadir'), 'vulkan/icd.d')
+ endif
+ 
+-with_dri2 = (with_dri or with_any_vk) and (with_dri_platform == 'drm' or with_dri_platform == 'apple')
++with_dri2 = (with_dri or with_any_vk) and (with_dri_platform == 'drm' or with_dri_platform == 'apple' or host_machine.system() == 'silica')
+ 
+ if with_dri
+   if with_glx == 'disabled' and not with_egl and not with_gbm
+@@ -1455,8 +1455,8 @@ endif
+ 
+ with_c11_threads = false
+ if cc.has_function('thrd_create', prefix: '#include <threads.h>')
+-  if with_platform_android
+-    # Current only Android's c11 <threads.h> are verified
++  if with_platform_android or host_machine.system() == 'silica'
++    # Android and Silica provide verified C11 <threads.h> directly in libc.
+     pre_args += '-DHAVE_THRD_CREATE'
+     with_c11_threads = true
+   endif
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index bec8af9..bf77b60 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2850,7 +2850,7 @@ dri2_create_sync(_EGLDisplay *disp, EGLenum type, const EGLAttrib *attrib_list)
+       }
+ #endif
+ 
+-      ret = pthread_cond_init(&dri2_sync->cond, &attr);
++      ret = pthread_cond_init((pthread_cond_t *)&dri2_sync->cond, &attr);
+ 
+       if (ret) {
+          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
+diff --git a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+index 8fbb9a6..bd7fc36 100644
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -387,12 +387,18 @@ dri2_initialize_surfaceless(_EGLDisplay *disp)
+    /* When ForceSoftware is false, we try the HW driver.  When ForceSoftware
+     * is true, we try kms_swrast and swrast in order.
+     */
++#if DETECT_OS_SILICA
++   /* Silica has no DRM nodes; run Zink directly over Silica's Vulkan ICD. */
++   disp->Options.Zink = true;
++   driver_loaded = surfaceless_probe_device_sw(disp);
++#else
+    driver_loaded = surfaceless_probe_device(disp, disp->Options.ForceSoftware,
+                                             disp->Options.Zink);
+    if (!driver_loaded && disp->Options.ForceSoftware) {
+       _eglLog(_EGL_DEBUG, "Falling back to surfaceless swrast without DRM.");
+       driver_loaded = surfaceless_probe_device_sw(disp);
+    }
++#endif
+ 
+    if (!driver_loaded) {
+       err = "DRI2: failed to load driver";
+diff --git a/src/util/cnd_monotonic.c b/src/util/cnd_monotonic.c
+index 71d9ac0..b9db716 100644
+--- a/src/util/cnd_monotonic.c
++++ b/src/util/cnd_monotonic.c
+@@ -132,7 +132,7 @@ u_cnd_monotonic_timedwait(struct u_cnd_monotonic *cond, mtx_t *mtx,
+    timespec_sub_saturate(&rel_time, abs_time, &now_time);
+    int rt = pthread_cond_timedwait_relative_np(&cond->cond, mtx, &rel_time);
+ #else
+-   int rt = pthread_cond_timedwait(&cond->cond, mtx, abs_time);
++   int rt = pthread_cond_timedwait(&cond->cond, (pthread_mutex_t *)mtx, abs_time);
+ #endif
+    if (rt == ETIMEDOUT)
+       return thrd_timedout;
+@@ -151,6 +151,6 @@ u_cnd_monotonic_wait(struct u_cnd_monotonic *cond, mtx_t *mtx)
+                             (PCRITICAL_SECTION)mtx, INFINITE);
+    return thrd_success;
+ #else
+-   return (pthread_cond_wait(&cond->cond, mtx) == 0) ? thrd_success : thrd_error;
++   return (pthread_cond_wait(&cond->cond, (pthread_mutex_t *)mtx) == 0) ? thrd_success : thrd_error;
+ #endif
+ }
+diff --git a/src/util/detect_os.h b/src/util/detect_os.h
+index 7403724..a492a7e 100644
+--- a/src/util/detect_os.h
++++ b/src/util/detect_os.h
+@@ -91,6 +91,11 @@
+ #define DETECT_OS_POSIX 1
+ #endif
+ 
++#if defined(__silica__)
++#define DETECT_OS_SILICA 1
++#define DETECT_OS_POSIX 1
++#endif
++
+ 
+ /*
+  * Make sure DETECT_OS_* are always defined, so that they can be used with #if
+@@ -128,6 +133,9 @@
+ #ifndef DETECT_OS_NETBSD
+ #define DETECT_OS_NETBSD 0
+ #endif
++#ifndef DETECT_OS_SILICA
++#define DETECT_OS_SILICA 0
++#endif
+ #ifndef DETECT_OS_OPENBSD
+ #define DETECT_OS_OPENBSD 0
+ #endif
+diff --git a/src/util/libsync.h b/src/util/libsync.h
+index 0acf778..4ff7ae5 100644
+--- a/src/util/libsync.h
++++ b/src/util/libsync.h
+@@ -143,6 +143,11 @@ static inline int sync_wait(int fd, int timeout)
+ 
+ static inline int sync_merge(const char *name, int fd1, int fd2)
+ {
++#if DETECT_OS_SILICA
++	(void)name; (void)fd1; (void)fd2;
++	errno = ENOSYS;
++	return -1;
++#else
+ 	struct sync_merge_data data = {{0}};
+ 	int ret;
+ 
+@@ -157,6 +162,7 @@ static inline int sync_merge(const char *name, int fd1, int fd2)
+ 		return ret;
+ 
+ 	return data.fence;
++#endif
+ }
+ 
+ /**
+@@ -165,12 +171,22 @@ static inline int sync_merge(const char *name, int fd1, int fd2)
+ static inline bool
+ sync_valid_fd(int fd)
+ {
++#if DETECT_OS_SILICA
++	(void)fd;
++	return false;
++#else
+ 	struct sync_file_info info = {{0}};
+ 	return ioctl(fd, SYNC_IOC_FILE_INFO, &info) >= 0;
++#endif
+ }
+ 
+ static inline struct sync_file_info* sync_file_info(int32_t fd)
+ {
++#if DETECT_OS_SILICA
++    (void)fd;
++    errno = ENOSYS;
++    return NULL;
++#else
+     struct sync_file_info local_info;
+     struct sync_file_info *info;
+     int err;
+@@ -195,6 +211,7 @@ static inline struct sync_file_info* sync_file_info(int32_t fd)
+     }
+ 
+     return info;
++#endif
+ }
+ 
+ #endif /* DETECT_OS_ANDROID */
+diff --git a/src/util/os_misc.c b/src/util/os_misc.c
+index 473f619..a9b8bf2 100644
+--- a/src/util/os_misc.c
++++ b/src/util/os_misc.c
+@@ -58,7 +58,7 @@
+ #  include <unistd.h>
+ #  include <log/log.h>
+ #  include <cutils/properties.h>
+-#elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
++#elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM || DETECT_OS_SILICA
+ #  include <unistd.h>
+ #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
+ #  include <sys/resource.h>
+diff --git a/src/util/u_process.c b/src/util/u_process.c
+index 6846acd..ed27c08 100644
+--- a/src/util/u_process.c
++++ b/src/util/u_process.c
+@@ -95,6 +95,12 @@ __getProgramName()
+ 
+    return strdup(program_invocation_name);
+ }
++#elif DETECT_OS_SILICA
++static char *
++__getProgramName()
++{
++   return strdup("silica-gpu");
++}
+ #elif defined(HAVE_PROGRAM_INVOCATION_NAME)
+ static char *
+ __getProgramName()
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+index e41faf6..11d6af3 100644
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -15,7 +15,7 @@ vn_entrypoints = custom_target(
+   ],
+ )
+ 
+-icd_file_name = libname_prefix + 'vulkan_virtio.' + libname_suffix
++icd_file_name = libname_prefix + (host_machine.system() == 'silica' ? 'vulkan_silica.' : 'vulkan_virtio.') + libname_suffix
+ 
+ virtio_icd = custom_target(
+   'virtio_icd',
+@@ -75,8 +75,12 @@ libvn_files = files(
+   'vn_ring.c',
+   'vn_renderer_internal.c',
+   'vn_renderer_util.c',
+-  'vn_renderer_vtest.c',
+ )
++if host_machine.system() == 'silica'
++  libvn_files += files('vn_renderer_silica.c')
++else
++  libvn_files += files('vn_renderer_vtest.c')
++endif
+ 
+ vn_deps = [
+   dep_thread,
+@@ -120,7 +124,7 @@ if with_platform_android
+ endif
+ 
+ libvulkan_virtio = shared_library(
+-  'vulkan_virtio',
++  host_machine.system() == 'silica' ? 'vulkan_silica' : 'vulkan_virtio',
+   [libvn_files, vn_entrypoints, sha1_h],
+   include_directories : [
+     inc_include, inc_src, inc_virtio,
+diff --git a/src/virtio/vulkan/vn_common.h b/src/virtio/vulkan/vn_common.h
+index a51a89e..1fc3ad1 100644
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -20,7 +20,9 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef __silica__
+ #include <sys/syscall.h>
++#endif
+ #include <vulkan/vulkan.h>
+ 
+ #include "c11/threads.h"
+@@ -612,7 +614,9 @@ vn_object_get_id(const void *obj, VkObjectType type)
+ static inline pid_t
+ vn_gettid(void)
+ {
+-#if DETECT_OS_ANDROID
++#if DETECT_OS_SILICA
++   return (pid_t)(uintptr_t)thrd_current();
++#elif DETECT_OS_ANDROID
+    return gettid();
+ #elif defined(__FreeBSD__)
+    return syscall(SYS_thr_self);
+diff --git a/src/virtio/vulkan/vn_feedback.c b/src/virtio/vulkan/vn_feedback.c
+index 423110f..df63fad 100644
+--- a/src/virtio/vulkan/vn_feedback.c
++++ b/src/virtio/vulkan/vn_feedback.c
+@@ -71,9 +71,15 @@ vn_feedback_buffer_create(struct vn_device *dev,
+    struct vn_buffer *buf = vn_buffer_from_handle(fb_buf->buf_handle);
+    const VkMemoryRequirements *mem_req =
+       &buf->requirements.memory.memoryRequirements;
+-   const uint32_t mem_type_index =
++   uint32_t mem_type_index =
+       vn_get_memory_type_index(mem_props, mem_req->memoryTypeBits,
+-                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++   if (mem_type_index >= mem_props->memoryTypeCount) {
++      mem_type_index =
++         vn_get_memory_type_index(mem_props, mem_req->memoryTypeBits,
++                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++   }
+    if (mem_type_index >= mem_props->memoryTypeCount) {
+       result = VK_ERROR_INITIALIZATION_FAILED;
+       goto out_destroy_buffer;
+diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
+index e8b9b2c..97b5283 100644
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -230,12 +230,21 @@ vn_renderer_create_vtest(struct vn_instance *instance,
+                          const VkAllocationCallbacks *alloc,
+                          struct vn_renderer **renderer);
+ 
++#ifdef __silica__
++VkResult
++vn_renderer_create_silica(struct vn_instance *instance,
++                          const VkAllocationCallbacks *alloc,
++                          struct vn_renderer **renderer);
++#endif
++
+ static inline VkResult
+ vn_renderer_create(struct vn_instance *instance,
+                    const VkAllocationCallbacks *alloc,
+                    struct vn_renderer **renderer)
+ {
+-#ifdef HAVE_LIBDRM
++#ifdef __silica__
++   return vn_renderer_create_silica(instance, alloc, renderer);
++#elif defined(HAVE_LIBDRM)
+    if (VN_DEBUG(VTEST)) {
+       VkResult result = vn_renderer_create_vtest(instance, alloc, renderer);
+       if (result == VK_SUCCESS)

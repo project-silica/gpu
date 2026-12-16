@@ -1,0 +1,15 @@
+[package]
+name = "silica-gpu-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Capability-native C-ABI client for Silica OS silica.gpu.{Device,Context,Buffer,Fence} and Surface::attach_gpu_buffer."
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+silica-idl-rt = { path = "../../../idl/rt" }
+silica-native = { path = "../../../system/native" }
+silica-protocols = { path = "../../../system/protocols" }
+silica-pkg = { path = "../../../system/storage/pkg" }

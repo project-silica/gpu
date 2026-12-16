@@ -1,0 +1,9 @@
+[package]
+name = "gpu-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "In-OS Silica QEMU verification harness for Mesa Venus Vulkan ICD (libvulkan_silica.so) and ANGLE Vulkan EGL/GLES3 (libEGL.so, libGLESv2.so)."
+
+[dependencies]
+silica-gpu-ipc = { path = "../silica-gpu-ipc" }
