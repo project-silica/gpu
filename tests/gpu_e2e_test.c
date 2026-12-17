@@ -314,9 +314,12 @@ main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    if (test_vulkan() != 0)
-        return 1;
+    /* Run EGL/GLES3 (Mesa Zink) first so cold-start Vulkan loader dispatch
+     * via vkGetInstanceProcAddr(NULL, "vkCreateInstance") + vkGetDeviceProcAddr
+     * is exercised without any prior direct vkCreateInstance call. */
     if (test_egl_gles3() != 0)
+        return 1;
+    if (test_vulkan() != 0)
         return 1;
     printf("TEST gpu.e2e PASS\n");
     return 0;

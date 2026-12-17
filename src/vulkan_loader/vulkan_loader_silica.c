@@ -96,6 +96,16 @@ ensure_icd(void)
     return g_icd_gipa;
 }
 
+VK_EXPORT VkResult vkEnumerateInstanceVersion(uint32_t *pApiVersion);
+VK_EXPORT VkResult vkEnumerateInstanceExtensionProperties(
+    const char *pLayerName, uint32_t *pPropertyCount, VkExtensionProperties *pProperties);
+VK_EXPORT VkResult vkEnumerateInstanceLayerProperties(
+    uint32_t *pPropertyCount, VkLayerProperties *pProperties);
+VK_EXPORT VkResult vkCreateInstance(
+    const VkInstanceCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator,
+    VkInstance *pInstance);
+
 VK_EXPORT PFN_vkVoidFunction
 vkGetInstanceProcAddr(VkInstance instance, const char *pName)
 {
@@ -105,14 +115,36 @@ vkGetInstanceProcAddr(VkInstance instance, const char *pName)
     if (strcmp(pName, "vkGetInstanceProcAddr") == 0)
         return (PFN_vkVoidFunction)vkGetInstanceProcAddr;
 
+    if (!instance) {
+        if (strcmp(pName, "vkCreateInstance") == 0)
+            return (PFN_vkVoidFunction)vkCreateInstance;
+        if (strcmp(pName, "vkEnumerateInstanceVersion") == 0)
+            return (PFN_vkVoidFunction)vkEnumerateInstanceVersion;
+        if (strcmp(pName, "vkEnumerateInstanceExtensionProperties") == 0)
+            return (PFN_vkVoidFunction)vkEnumerateInstanceExtensionProperties;
+        if (strcmp(pName, "vkEnumerateInstanceLayerProperties") == 0)
+            return (PFN_vkVoidFunction)vkEnumerateInstanceLayerProperties;
+    }
+
     PFN_vk_icdGetInstanceProcAddr gipa = ensure_icd();
     if (!gipa)
         return NULL;
 
-    if (instance && strcmp(pName, "vkGetDeviceProcAddr") == 0) {
-        PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(instance, pName);
+    if (instance && !__atomic_load_n(&g_icd_gdpa, __ATOMIC_ACQUIRE)) {
+        PFN_vkGetDeviceProcAddr gdpa =
+            (PFN_vkGetDeviceProcAddr)gipa(instance, "vkGetDeviceProcAddr");
         if (gdpa)
-            g_icd_gdpa = gdpa;
+            __atomic_store_n(&g_icd_gdpa, gdpa, __ATOMIC_RELEASE);
+    }
+
+    if (instance && strcmp(pName, "vkGetDeviceProcAddr") == 0) {
+        PFN_vkGetDeviceProcAddr gdpa =
+            __atomic_load_n(&g_icd_gdpa, __ATOMIC_ACQUIRE);
+        if (!gdpa) {
+            gdpa = (PFN_vkGetDeviceProcAddr)gipa(instance, pName);
+            if (gdpa)
+                __atomic_store_n(&g_icd_gdpa, gdpa, __ATOMIC_RELEASE);
+        }
         return (PFN_vkVoidFunction)gdpa;
     }
 
@@ -126,9 +158,10 @@ vkGetDeviceProcAddr(VkDevice device, const char *pName)
         return NULL;
     if (strcmp(pName, "vkGetDeviceProcAddr") == 0)
         return (PFN_vkVoidFunction)vkGetDeviceProcAddr;
-    if (!g_icd_gdpa)
+    PFN_vkGetDeviceProcAddr gdpa = __atomic_load_n(&g_icd_gdpa, __ATOMIC_ACQUIRE);
+    if (!gdpa)
         return NULL;
-    return g_icd_gdpa(device, pName);
+    return gdpa(device, pName);
 }
 
 VK_EXPORT VkResult
@@ -207,7 +240,7 @@ vkCreateInstance(
         PFN_vkGetDeviceProcAddr gdpa =
             (PFN_vkGetDeviceProcAddr)gipa(*pInstance, "vkGetDeviceProcAddr");
         if (gdpa)
-            g_icd_gdpa = gdpa;
+            __atomic_store_n(&g_icd_gdpa, gdpa, __ATOMIC_RELEASE);
     }
     return r;
 }
@@ -260,10 +293,11 @@ vkCreateDevice(
 VK_EXPORT void
 vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *pAllocator)
 {
-    if (!device || !g_icd_gdpa)
+    PFN_vkGetDeviceProcAddr gdpa = __atomic_load_n(&g_icd_gdpa, __ATOMIC_ACQUIRE);
+    if (!device || !gdpa)
         return;
     PFN_vkDestroyDevice fn =
-        (PFN_vkDestroyDevice)g_icd_gdpa(device, "vkDestroyDevice");
+        (PFN_vkDestroyDevice)gdpa(device, "vkDestroyDevice");
     if (fn)
         fn(device, pAllocator);
 }
