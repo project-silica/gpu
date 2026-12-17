@@ -65,8 +65,8 @@ pub fn frame_bits_for_size(size: u64) -> Option<u8> {
 mod imp {
     use super::*;
     use silica_native::{
-        CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, PeerMem, ReadLentMem, WaitMode,
-        cap_notice, grant_slot, rights, wait_notification,
+        CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, PeerMem, ReadLentMem,
+        WaitMode, cap_notice, grant_slot, rights, wait_notification,
     };
     use silica_protocols::gpu::buffer as gpu_buf;
     use silica_protocols::gpu::context as gpu_ctx;
