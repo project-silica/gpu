@@ -21,7 +21,6 @@ pub const SILICA_GPU_ERR_NOMEM: c_int = -12;
 pub const SILICA_GPU_ERR_REFUSED: c_int = -13;
 pub const SILICA_GPU_ERR_IO: c_int = -5;
 pub const SILICA_GPU_ERR_UNSUPPORTED: c_int = -95;
-pub const SILICA_GPU_ERR_TIMEOUT: c_int = -110;
 
 pub const SILICA_GPU_BLOB_MEM_GUEST: u32 = 1;
 pub const SILICA_GPU_BLOB_MEM_HOST3D: u32 = 2;
@@ -66,8 +65,8 @@ pub fn frame_bits_for_size(size: u64) -> Option<u8> {
 mod imp {
     use super::*;
     use silica_native::{
-        CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, PeerMem, WaitMode, grant_slot,
-        rights, wait_notification,
+        CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, PeerMem, WaitMode, cap_notice,
+        grant_slot, rights, wait_notification,
     };
     use silica_protocols::gpu::buffer as gpu_buf;
     use silica_protocols::gpu::context as gpu_ctx;
@@ -90,10 +89,6 @@ mod imp {
         pub size: u64,
         pub backing: Option<OwnedMem>,
         pub peer_map: Option<PeerMem>,
-    }
-
-    pub struct SilicaGpuFence {
-        pub client: Mutex<gpu_fence::Client<NativeChannel, CapHandle>>,
     }
 
     pub fn open_device(cap_slot: u64) -> Option<Box<SilicaGpuDevice>> {
@@ -234,77 +229,58 @@ mod imp {
         }))
     }
 
-    pub fn ctx_submit_3d(
-        ctx: &SilicaGpuCtx,
-        cmd_bytes: &[u8],
-        ring_idx: u8,
-        want_fence: bool,
-    ) -> Result<(Option<Box<SilicaGpuFence>>, u64), c_int> {
-        let cmd_mem = ctx.cmd_mem.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
-        if cmd_bytes.is_empty() || cmd_bytes.len() > cmd_mem.len() {
-            return Err(SILICA_GPU_ERR_INVALID);
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(cmd_bytes.as_ptr(), cmd_mem.as_mut_ptr(), cmd_bytes.len());
-        }
-        let frame_cap = cmd_mem.derive_frame(false).ok_or(SILICA_GPU_ERR_NOMEM)?;
-        let mut guard = ctx.client.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
-        let rep = guard
-            .submit_3d(
-                frame_cap,
-                0,
-                cmd_bytes.len() as u32,
-                ring_idx,
-                want_fence,
-                None,
-            )
-            .map_err(|_| SILICA_GPU_ERR_IO)?;
-        let fence = rep.fence.map(|f| {
-            Box::new(SilicaGpuFence {
-                client: Mutex::new(gpu_fence::Client::from(NativeChannel::owned(f))),
-            })
-        });
-        Ok((fence, rep.fence_seq))
-    }
-
-    pub fn ctx_completed_fence(ctx: &SilicaGpuCtx, ring_idx: u8) -> Result<u64, c_int> {
-        let mut guard = ctx.client.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
-        guard
-            .completed_fence(ring_idx)
-            .map(|r| r.seq)
+    /// Submit, and return once the device has read the commands.
+    pub fn ctx_submit(ctx: &SilicaGpuCtx, commands: &[u8], ring_idx: u8) -> Result<(), c_int> {
+        let mem = ctx.cmd_mem.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
+        let frame = lend(&mem, commands)?;
+        let mut client = ctx.client.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
+        client
+            .submit_3d(frame, 0, commands.len() as u32, ring_idx, false, None)
+            .map(drop)
             .map_err(|_| SILICA_GPU_ERR_IO)
     }
 
-    pub fn fence_wait(fence: &SilicaGpuFence, timeout_ns: u64) -> c_int {
-        let note = match OwnedObject::new(ObjectType::Notification, 0) {
-            Some(n) => n,
-            None => return SILICA_GPU_ERR_NOMEM,
-        };
-        let note_cap = match note.derive(rights::WRITE, 1) {
-            Some(c) => c,
-            None => return SILICA_GPU_ERR_NOMEM,
-        };
-        let already = {
-            let mut guard = match fence.client.lock() {
-                Ok(g) => g,
-                Err(_) => return SILICA_GPU_ERR_IO,
-            };
-            match guard.signal_on(note_cap) {
-                Ok(r) => r.already_signaled,
-                Err(_) => return SILICA_GPU_ERR_IO,
-            }
-        };
-        if already {
-            return SILICA_GPU_OK;
+    /// `commands` in `mem`, and a capability to read them by.
+    fn lend(mem: &OwnedMem, commands: &[u8]) -> Result<CapHandle, c_int> {
+        if commands.is_empty() || commands.len() > mem.len() {
+            return Err(SILICA_GPU_ERR_INVALID);
         }
-        let mode = if timeout_ns == 0 {
-            WaitMode::Forever
+        unsafe {
+            ptr::copy_nonoverlapping(commands.as_ptr(), mem.as_mut_ptr(), commands.len());
+        }
+        mem.derive_frame(false).ok_or(SILICA_GPU_ERR_NOMEM)
+    }
+
+    /// Submit, and return once the device has done all that `ring_idx` was
+    /// given until then. The commands are in memory of their own: other
+    /// threads submit while this one waits.
+    pub fn ctx_finish(ctx: &SilicaGpuCtx, commands: &[u8], ring_idx: u8) -> Result<(), c_int> {
+        /// The fence is complete; its driver has ended.
+        const DONE: u64 = 1;
+        const GONE: u64 = 2;
+        let bits = frame_bits_for_size(commands.len() as u64).ok_or(SILICA_GPU_ERR_INVALID)?;
+        let mem = OwnedMem::new(bits).ok_or(SILICA_GPU_ERR_NOMEM)?;
+        let frame = lend(&mem, commands)?;
+        let note = OwnedObject::new(ObjectType::Notification, 0).ok_or(SILICA_GPU_ERR_NOMEM)?;
+        let done = note
+            .derive(rights::WRITE, DONE)
+            .ok_or(SILICA_GPU_ERR_NOMEM)?;
+        let reply = ctx
+            .client
+            .lock()
+            .map_err(|_| SILICA_GPU_ERR_IO)?
+            .submit_3d(frame, 0, commands.len() as u32, ring_idx, true, Some(done))
+            .map_err(|_| SILICA_GPU_ERR_IO)?;
+        let fence = reply.fence.ok_or(SILICA_GPU_ERR_IO)?;
+        let _gone = cap_notice(fence.slot(), note.slot(), GONE).ok_or(SILICA_GPU_ERR_IO)?;
+        let mut fence = gpu_fence::Client::<_, CapHandle>::from(NativeChannel::owned(fence));
+        wait_notification(note.slot(), WaitMode::Forever).ok_or(SILICA_GPU_ERR_IO)?;
+        let complete = fence.status().is_ok_and(|s| s.signaled);
+        let _ = fence.destroy();
+        if complete {
+            Ok(())
         } else {
-            WaitMode::TimeoutNs(timeout_ns)
-        };
-        match wait_notification(note.slot(), mode) {
-            Some(bits) if bits != 0 => SILICA_GPU_OK,
-            _ => SILICA_GPU_ERR_TIMEOUT,
+            Err(SILICA_GPU_ERR_IO)
         }
     }
 
@@ -373,12 +349,6 @@ mod imp {
             let _ = guard.destroy();
         }
     }
-
-    pub fn fence_destroy(fence: Box<SilicaGpuFence>) {
-        if let Ok(mut guard) = fence.client.lock() {
-            let _ = guard.destroy();
-        }
-    }
 }
 
 #[cfg(not(target_os = "silica"))]
@@ -391,7 +361,6 @@ mod imp {
         pub res_id: u32,
         pub size: u64,
     }
-    pub struct SilicaGpuFence;
 
     pub fn open_device(_cap_slot: u64) -> Option<Box<SilicaGpuDevice>> {
         None
@@ -430,19 +399,11 @@ mod imp {
     ) -> Result<Box<SilicaGpuBuf>, c_int> {
         Err(SILICA_GPU_ERR_UNSUPPORTED)
     }
-    pub fn ctx_submit_3d(
-        _ctx: &SilicaGpuCtx,
-        _cmd_bytes: &[u8],
-        _ring_idx: u8,
-        _want_fence: bool,
-    ) -> Result<(Option<Box<SilicaGpuFence>>, u64), c_int> {
+    pub fn ctx_submit(_ctx: &SilicaGpuCtx, _commands: &[u8], _ring_idx: u8) -> Result<(), c_int> {
         Err(SILICA_GPU_ERR_UNSUPPORTED)
     }
-    pub fn ctx_completed_fence(_ctx: &SilicaGpuCtx, _ring_idx: u8) -> Result<u64, c_int> {
+    pub fn ctx_finish(_ctx: &SilicaGpuCtx, _commands: &[u8], _ring_idx: u8) -> Result<(), c_int> {
         Err(SILICA_GPU_ERR_UNSUPPORTED)
-    }
-    pub fn fence_wait(_fence: &SilicaGpuFence, _timeout_ns: u64) -> c_int {
-        SILICA_GPU_ERR_UNSUPPORTED
     }
     pub fn buf_export(
         _buf: &SilicaGpuBuf,
@@ -470,10 +431,9 @@ mod imp {
     }
     pub fn buf_destroy(_buf: Box<SilicaGpuBuf>) {}
     pub fn ctx_destroy(_ctx: Box<SilicaGpuCtx>) {}
-    pub fn fence_destroy(_fence: Box<SilicaGpuFence>) {}
 }
 
-pub use imp::{SilicaGpuBuf, SilicaGpuCtx, SilicaGpuDevice, SilicaGpuFence};
+pub use imp::{SilicaGpuBuf, SilicaGpuCtx, SilicaGpuDevice};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn silica_gpu_open(cap_slot: u64) -> *mut SilicaGpuDevice {
@@ -611,72 +571,24 @@ pub unsafe extern "C" fn silica_gpu_ctx_create_blob(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn silica_gpu_ctx_submit_3d(
+pub unsafe extern "C" fn silica_gpu_ctx_submit(
     ctx: *mut SilicaGpuCtx,
-    cmd_data: *const c_void,
-    cmd_len: u32,
+    commands: *const c_void,
+    len: usize,
     ring_idx: u8,
-    want_fence: bool,
-    out_fence: *mut *mut SilicaGpuFence,
-    out_fence_seq: *mut u64,
+    finish: bool,
 ) -> c_int {
-    if ctx.is_null() || cmd_data.is_null() || cmd_len == 0 {
+    if ctx.is_null() || commands.is_null() {
         return SILICA_GPU_ERR_INVALID;
     }
-    let bytes = unsafe { slice::from_raw_parts(cmd_data as *const u8, cmd_len as usize) };
-    match imp::ctx_submit_3d(unsafe { &*ctx }, bytes, ring_idx, want_fence) {
-        Ok((fence_opt, seq)) => {
-            if !out_fence_seq.is_null() {
-                unsafe { *out_fence_seq = seq };
-            }
-            if !out_fence.is_null() {
-                unsafe {
-                    *out_fence = match fence_opt {
-                        Some(f) => Box::into_raw(f),
-                        None => ptr::null_mut(),
-                    };
-                }
-            }
-            SILICA_GPU_OK
-        }
-        Err(e) => e,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn silica_gpu_ctx_completed_fence(
-    ctx: *mut SilicaGpuCtx,
-    ring_idx: u8,
-    out_seq: *mut u64,
-) -> c_int {
-    if ctx.is_null() || out_seq.is_null() {
-        return SILICA_GPU_ERR_INVALID;
-    }
-    match imp::ctx_completed_fence(unsafe { &*ctx }, ring_idx) {
-        Ok(seq) => {
-            unsafe { *out_seq = seq };
-            SILICA_GPU_OK
-        }
-        Err(e) => e,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn silica_gpu_fence_wait(
-    fence: *mut SilicaGpuFence,
-    timeout_ns: u64,
-) -> c_int {
-    if fence.is_null() {
-        return SILICA_GPU_ERR_INVALID;
-    }
-    imp::fence_wait(unsafe { &*fence }, timeout_ns)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn silica_gpu_fence_destroy(fence: *mut SilicaGpuFence) {
-    if !fence.is_null() {
-        imp::fence_destroy(unsafe { Box::from_raw(fence) });
-    }
+    let ctx = unsafe { &*ctx };
+    let commands = unsafe { slice::from_raw_parts(commands as *const u8, len) };
+    let submit = if finish {
+        imp::ctx_finish
+    } else {
+        imp::ctx_submit
+    };
+    submit(ctx, commands, ring_idx).map_or_else(|e| e, |()| SILICA_GPU_OK)
 }
 
 #[unsafe(no_mangle)]
@@ -787,7 +699,7 @@ mod tests {
                 SILICA_GPU_ERR_INVALID
             );
             assert_eq!(
-                silica_gpu_fence_wait(ptr::null_mut(), 0),
+                silica_gpu_ctx_submit(ptr::null_mut(), ptr::null(), 0, 0, true),
                 SILICA_GPU_ERR_INVALID
             );
             assert_eq!(silica_gpu_buf_res_id(ptr::null()), 0);

@@ -34,12 +34,10 @@ extern "C" {
 #define SILICA_GPU_ERR_REFUSED -13
 #define SILICA_GPU_ERR_IO -5
 #define SILICA_GPU_ERR_UNSUPPORTED -95
-#define SILICA_GPU_ERR_TIMEOUT -110
 
 typedef struct silica_gpu_device silica_gpu_device_t;
 typedef struct silica_gpu_ctx silica_gpu_ctx_t;
 typedef struct silica_gpu_buf silica_gpu_buf_t;
-typedef struct silica_gpu_fence silica_gpu_fence_t;
 
 typedef struct silica_gpu_device_info {
     char name[64];
@@ -89,22 +87,18 @@ int silica_gpu_ctx_create_blob(
     void **out_map_ptr
 );
 
-/* Submit a 3D / Venus command stream. When `want_fence` is true, returns a hardware fence. */
-int silica_gpu_ctx_submit_3d(
+/*
+ * Submit `len` bytes of 3D / Venus commands on `ring_idx`. Returns once the
+ * device has read them; with `finish`, once it has done them and all that
+ * the ring was given before. An error means it will not do them.
+ */
+int silica_gpu_ctx_submit(
     silica_gpu_ctx_t *ctx,
-    const void *cmd_data,
-    uint32_t cmd_len,
+    const void *commands,
+    size_t len,
     uint8_t ring_idx,
-    bool want_fence,
-    silica_gpu_fence_t **out_fence,
-    uint64_t *out_fence_seq
+    bool finish
 );
-
-int silica_gpu_ctx_completed_fence(silica_gpu_ctx_t *ctx, uint8_t ring_idx, uint64_t *out_seq);
-
-/* Wait on a hardware fence via kernel Notification (zero busy-waiting; timeout_ns=0 waits forever). */
-int silica_gpu_fence_wait(silica_gpu_fence_t *fence, uint64_t timeout_ns);
-void silica_gpu_fence_destroy(silica_gpu_fence_t *fence);
 
 /* Export a GPU buffer and attach it zero-copy to a `silica.ui.Surface` capability slot. */
 int silica_gpu_buf_export_to_surface(

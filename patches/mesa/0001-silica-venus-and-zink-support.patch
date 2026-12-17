@@ -154,17 +154,6 @@ index 933710e..89c5a34 100644
  
  if with_dri
    if with_glx == 'disabled' and not with_egl and not with_gbm
-@@ -1455,8 +1458,8 @@ endif
- 
- with_c11_threads = false
- if cc.has_function('thrd_create', prefix: '#include <threads.h>')
--  if with_platform_android
--    # Current only Android's c11 <threads.h> are verified
-+  if with_platform_android or host_machine.system() == 'silica'
-+    # Android and Silica provide verified C11 <threads.h> directly in libc.
-     pre_args += '-DHAVE_THRD_CREATE'
-     with_c11_threads = true
-   endif
 diff --git a/meson.options b/meson.options
 index 63d78be..68170d2 100644
 --- a/meson.options
@@ -687,27 +676,6 @@ index fba05a0..c088ee1 100644
  };
  
  struct kopper_displaytarget
-diff --git a/src/util/cnd_monotonic.c b/src/util/cnd_monotonic.c
-index 71d9ac0..b9db716 100644
---- a/src/util/cnd_monotonic.c
-+++ b/src/util/cnd_monotonic.c
-@@ -132,7 +132,7 @@ u_cnd_monotonic_timedwait(struct u_cnd_monotonic *cond, mtx_t *mtx,
-    timespec_sub_saturate(&rel_time, abs_time, &now_time);
-    int rt = pthread_cond_timedwait_relative_np(&cond->cond, mtx, &rel_time);
- #else
--   int rt = pthread_cond_timedwait(&cond->cond, mtx, abs_time);
-+   int rt = pthread_cond_timedwait(&cond->cond, (pthread_mutex_t *)mtx, abs_time);
- #endif
-    if (rt == ETIMEDOUT)
-       return thrd_timedout;
-@@ -151,6 +151,6 @@ u_cnd_monotonic_wait(struct u_cnd_monotonic *cond, mtx_t *mtx)
-                             (PCRITICAL_SECTION)mtx, INFINITE);
-    return thrd_success;
- #else
--   return (pthread_cond_wait(&cond->cond, mtx) == 0) ? thrd_success : thrd_error;
-+   return (pthread_cond_wait(&cond->cond, (pthread_mutex_t *)mtx) == 0) ? thrd_success : thrd_error;
- #endif
- }
 diff --git a/src/util/detect_os.h b/src/util/detect_os.h
 index 7403724..a492a7e 100644
 --- a/src/util/detect_os.h
