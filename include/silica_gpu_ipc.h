@@ -117,6 +117,23 @@ int silica_gpu_buf_export_to_surface(
     uint32_t slot
 );
 
+/*
+ * Export a GPU buffer as `height` rows of `stride_bytes` in `format`
+ * (VIRTIO_GPU_FORMAT_*). `*out_cap_slot` becomes the slot of a capability the
+ * caller owns and may hand to another process.
+ */
+int silica_gpu_buf_export(
+    silica_gpu_buf_t *buf,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride_bytes,
+    uint32_t format,
+    uint64_t *out_cap_slot
+);
+
+/* Give up a capability `silica_gpu_buf_export` returned. */
+void silica_gpu_cap_release(uint64_t cap_slot);
+
 uint32_t silica_gpu_buf_res_id(const silica_gpu_buf_t *buf);
 void *silica_gpu_buf_map_ptr(const silica_gpu_buf_t *buf);
 uint64_t silica_gpu_buf_size(const silica_gpu_buf_t *buf);

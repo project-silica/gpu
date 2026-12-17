@@ -226,6 +226,18 @@ silica_bo_destroy(struct vn_renderer *renderer, struct vn_renderer_bo *_bo)
    return true;
 }
 
+VkResult
+vn_renderer_silica_export_bo(struct vn_renderer_bo *_bo,
+                             uint32_t rows,
+                             silica_window_image_t *image)
+{
+   struct silica_bo *bo = (struct silica_bo *)_bo;
+   const int rc =
+      silica_gpu_buf_export(bo->buf, image->size.width, rows, image->stride,
+                            image->format, &image->buffer);
+   return rc == SILICA_GPU_OK ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
 static void *
 silica_bo_map(struct vn_renderer *renderer, struct vn_renderer_bo *_bo)
 {

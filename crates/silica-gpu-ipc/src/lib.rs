@@ -308,6 +308,24 @@ mod imp {
         }
     }
 
+    pub fn buf_export(
+        buf: &SilicaGpuBuf,
+        width: u32,
+        height: u32,
+        stride_bytes: u32,
+        format: u32,
+    ) -> Result<u64, c_int> {
+        let mut guard = buf.client.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
+        guard
+            .export(width, height, stride_bytes, format)
+            .map(|r| r.shared.into_raw())
+            .map_err(|_| SILICA_GPU_ERR_IO)
+    }
+
+    pub fn cap_release(slot: u64) {
+        drop(CapHandle::from_raw(slot));
+    }
+
     pub fn buf_export_to_surface(
         buf: &SilicaGpuBuf,
         surface_cap_slot: u64,
@@ -317,15 +335,9 @@ mod imp {
         format: u32,
         slot: u32,
     ) -> c_int {
-        let shared = {
-            let mut guard = match buf.client.lock() {
-                Ok(g) => g,
-                Err(_) => return SILICA_GPU_ERR_IO,
-            };
-            match guard.export(width, height, stride_bytes, format) {
-                Ok(r) => r.shared,
-                Err(_) => return SILICA_GPU_ERR_IO,
-            }
+        let shared = match buf_export(buf, width, height, stride_bytes, format) {
+            Ok(slot) => CapHandle::from_raw(slot),
+            Err(rc) => return rc,
         };
         let Some(surf_cap) = CapHandle::derive(surface_cap_slot, rights::WRITE | rights::GRANT, 0)
         else {
@@ -432,6 +444,16 @@ mod imp {
     pub fn fence_wait(_fence: &SilicaGpuFence, _timeout_ns: u64) -> c_int {
         SILICA_GPU_ERR_UNSUPPORTED
     }
+    pub fn buf_export(
+        _buf: &SilicaGpuBuf,
+        _width: u32,
+        _height: u32,
+        _stride_bytes: u32,
+        _format: u32,
+    ) -> Result<u64, c_int> {
+        Err(SILICA_GPU_ERR_UNSUPPORTED)
+    }
+    pub fn cap_release(_slot: u64) {}
     pub fn buf_export_to_surface(
         _buf: &SilicaGpuBuf,
         _surface_cap_slot: u64,
@@ -679,6 +701,34 @@ pub unsafe extern "C" fn silica_gpu_buf_export_to_surface(
         format,
         slot,
     )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn silica_gpu_buf_export(
+    buf: *mut SilicaGpuBuf,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    format: u32,
+    out_cap_slot: *mut u64,
+) -> c_int {
+    if buf.is_null() || out_cap_slot.is_null() {
+        return SILICA_GPU_ERR_INVALID;
+    }
+    match imp::buf_export(unsafe { &*buf }, width, height, stride_bytes, format) {
+        Ok(slot) => {
+            unsafe { *out_cap_slot = slot };
+            SILICA_GPU_OK
+        }
+        Err(rc) => rc,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn silica_gpu_cap_release(cap_slot: u64) {
+    if cap_slot != 0 {
+        imp::cap_release(cap_slot);
+    }
 }
 
 #[unsafe(no_mangle)]

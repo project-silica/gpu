@@ -91,7 +91,7 @@ meson setup "$MESA_BUILD" "$MESA_SRC" \
   --cross-file "$CROSS_FILE" \
   --wrap-mode=nodownload \
   --buildtype=minsize \
-  -Dplatforms= \
+  -Dplatforms=silica \
   -Dvulkan-drivers=virtio \
   -Dgallium-drivers=zink \
   -Degl=enabled \
