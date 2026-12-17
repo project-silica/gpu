@@ -4,9 +4,10 @@
  * Unlike desktop Vulkan loaders that scan ambient filesystem paths
  * (`/usr/share/vulkan/icd.d`), Silica processes receive GPU access purely
  * through capabilities (`SLOT_GPU` + capability-scoped `rtld` library namespace).
- * This loader opens `libvulkan_silica.so` via `dlopen`, negotiates ICD interface
- * v7, and forwards Vulkan global/instance/device entrypoints directly without
- * handle wrapping overhead.
+ * This loader opens one driver via `dlopen`, negotiates ICD interface v7, and
+ * forwards Vulkan global/instance/device entrypoints directly without handle
+ * wrapping overhead. The driver is the first of `drivers` that has a device:
+ * the GPU's where there is one to draw with, else the software one.
  */
 
 #include <dlfcn.h>
@@ -66,16 +67,55 @@ static void *g_icd_dl = NULL;
 static PFN_vk_icdGetInstanceProcAddr g_icd_gipa = NULL;
 static PFN_vkGetDeviceProcAddr g_icd_gdpa = NULL;
 
-static void
-silica_vk_loader_init(void)
-{
-    const char *icd_name = getenv("SILICA_VK_ICD");
-    if (!icd_name || !icd_name[0])
-        icd_name = "libvulkan_silica.so";
+static const char *const drivers[] = {
+    "libvulkan_silica.so",
+    "libvulkan_lvp.so",
+};
 
-    g_icd_dl = dlopen(icd_name, RTLD_NOW | RTLD_LOCAL);
+/* What the probe asks an instance for: nothing. */
+struct VkInstanceCreateInfo {
+    int32_t sType;
+    const void *pNext;
+    VkFlags flags;
+    const void *pApplicationInfo;
+    uint32_t enabledLayerCount;
+    const char *const *ppEnabledLayerNames;
+    uint32_t enabledExtensionCount;
+    const char *const *ppEnabledExtensionNames;
+};
+#define VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO 1
+
+static int
+has_device(PFN_vk_icdGetInstanceProcAddr gipa)
+{
+    PFN_vkCreateInstance create =
+        (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
+    const VkInstanceCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    };
+    VkInstance instance = NULL;
+    if (!create || create(&info, NULL, &instance) != VK_SUCCESS || !instance)
+        return 0;
+
+    PFN_vkEnumeratePhysicalDevices enumerate =
+        (PFN_vkEnumeratePhysicalDevices)gipa(instance, "vkEnumeratePhysicalDevices");
+    uint32_t count = 0;
+    const int found =
+        enumerate && enumerate(instance, &count, NULL) == VK_SUCCESS && count > 0;
+
+    PFN_vkDestroyInstance destroy =
+        (PFN_vkDestroyInstance)gipa(instance, "vkDestroyInstance");
+    if (destroy)
+        destroy(instance, NULL);
+    return found;
+}
+
+static int
+open_driver(const char *name)
+{
+    g_icd_dl = dlopen(name, RTLD_NOW | RTLD_LOCAL);
     if (!g_icd_dl)
-        return;
+        return 0;
 
     PFN_vk_icdNegotiateLoaderICDInterfaceVersion negotiate =
         (PFN_vk_icdNegotiateLoaderICDInterfaceVersion)dlsym(
@@ -87,6 +127,22 @@ silica_vk_loader_init(void)
 
     g_icd_gipa = (PFN_vk_icdGetInstanceProcAddr)dlsym(
         g_icd_dl, "vk_icdGetInstanceProcAddr");
+    if (g_icd_gipa && has_device(g_icd_gipa))
+        return 1;
+
+    g_icd_gipa = NULL;
+    dlclose(g_icd_dl);
+    g_icd_dl = NULL;
+    return 0;
+}
+
+static void
+silica_vk_loader_init(void)
+{
+    for (size_t i = 0; i < sizeof(drivers) / sizeof(drivers[0]); i++) {
+        if (open_driver(drivers[i]))
+            return;
+    }
 }
 
 static inline PFN_vk_icdGetInstanceProcAddr
