@@ -65,8 +65,8 @@ pub fn frame_bits_for_size(size: u64) -> Option<u8> {
 mod imp {
     use super::*;
     use silica_native::{
-        CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, PeerMem, WaitMode, cap_notice,
-        grant_slot, rights, wait_notification,
+        CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, PeerMem, ReadLentMem, WaitMode,
+        cap_notice, grant_slot, rights, wait_notification,
     };
     use silica_protocols::gpu::buffer as gpu_buf;
     use silica_protocols::gpu::context as gpu_ctx;
@@ -89,6 +89,18 @@ mod imp {
         pub size: u64,
         pub backing: Option<OwnedMem>,
         pub peer_map: Option<PeerMem>,
+    }
+
+    pub struct SilicaFrame(ReadLentMem);
+
+    pub fn frame_create(size: u64) -> Option<(SilicaFrame, *mut c_void)> {
+        let mut mem = ReadLentMem::new(frame_bits_for_size(size)?)?;
+        let pixels = mem.words_mut().as_mut_ptr().cast();
+        Some((SilicaFrame(mem), pixels))
+    }
+
+    pub fn frame_lend(frame: &SilicaFrame) -> u64 {
+        frame.0.lend().map_or(0, CapHandle::into_raw)
     }
 
     pub fn open_device(cap_slot: u64) -> Option<Box<SilicaGpuDevice>> {
@@ -362,6 +374,14 @@ mod imp {
         pub size: u64,
     }
 
+    pub struct SilicaFrame;
+
+    pub fn frame_create(_size: u64) -> Option<(SilicaFrame, *mut c_void)> {
+        None
+    }
+    pub fn frame_lend(_frame: &SilicaFrame) -> u64 {
+        0
+    }
     pub fn open_device(_cap_slot: u64) -> Option<Box<SilicaGpuDevice>> {
         None
     }
@@ -433,7 +453,7 @@ mod imp {
     pub fn ctx_destroy(_ctx: Box<SilicaGpuCtx>) {}
 }
 
-pub use imp::{SilicaGpuBuf, SilicaGpuCtx, SilicaGpuDevice};
+pub use imp::{SilicaFrame, SilicaGpuBuf, SilicaGpuCtx, SilicaGpuDevice};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn silica_gpu_open(cap_slot: u64) -> *mut SilicaGpuDevice {
@@ -640,6 +660,32 @@ pub unsafe extern "C" fn silica_gpu_buf_export(
 pub extern "C" fn silica_gpu_cap_release(cap_slot: u64) {
     if cap_slot != 0 {
         imp::cap_release(cap_slot);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn silica_frame_create(
+    size: u64,
+    out_ptr: *mut *mut c_void,
+) -> *mut SilicaFrame {
+    if out_ptr.is_null() {
+        return ptr::null_mut();
+    }
+    imp::frame_create(size).map_or(ptr::null_mut(), |(frame, pixels)| {
+        unsafe { *out_ptr = pixels };
+        Box::into_raw(Box::new(frame))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn silica_frame_lend(frame: *const SilicaFrame) -> u64 {
+    unsafe { frame.as_ref() }.map_or(0, imp::frame_lend)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn silica_frame_destroy(frame: *mut SilicaFrame) {
+    if !frame.is_null() {
+        drop(unsafe { Box::from_raw(frame) });
     }
 }
 

@@ -38,6 +38,7 @@ extern "C" {
 typedef struct silica_gpu_device silica_gpu_device_t;
 typedef struct silica_gpu_ctx silica_gpu_ctx_t;
 typedef struct silica_gpu_buf silica_gpu_buf_t;
+typedef struct silica_frame silica_frame_t;
 
 typedef struct silica_gpu_device_info {
     char name[64];
@@ -127,6 +128,16 @@ int silica_gpu_buf_export(
 
 /* Give up a capability `silica_gpu_buf_export` returned. */
 void silica_gpu_cap_release(uint64_t cap_slot);
+
+/*
+ * Memory a software device draws into: a frame of this process, zeroed. The
+ * size is rounded up to a power of two. NULL when there is no memory.
+ */
+silica_frame_t *silica_frame_create(uint64_t size, void **out_ptr);
+/* A read-only capability for the frame, for the caller to hand on; 0: none. */
+uint64_t silica_frame_lend(const silica_frame_t *frame);
+/* Every capability lent for it goes with it. NULL is ignored. */
+void silica_frame_destroy(silica_frame_t *frame);
 
 uint32_t silica_gpu_buf_res_id(const silica_gpu_buf_t *buf);
 void *silica_gpu_buf_map_ptr(const silica_gpu_buf_t *buf);

@@ -116,7 +116,7 @@ index 0000000..1b98b29
 +
 +#endif
 diff --git a/meson.build b/meson.build
-index 933710e..bc51728 100644
+index 933710e..ff41dd5 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -326,7 +326,7 @@ with_vdrm = [
@@ -164,6 +164,34 @@ index 933710e..bc51728 100644
  elif with_shader_cache
    error('Shader Cache requires compression')
  endif
+@@ -1756,6 +1762,9 @@ endif
+ # ORCJIT for llvmpipe functionality.
+ llvm_has_mcjit = host_machine.cpu_family() in ['aarch64', 'arm', 'ppc', 'ppc64', 's390x', 'x86', 'x86_64']
+ llvm_with_orcjit = get_option('llvm-orcjit') or not llvm_has_mcjit
++if llvm_with_orcjit
++  llvm_modules += 'orcjit'
++endif
+ 
+ if (with_amd_vk or with_gallium_radeonsi) and amd_with_llvm
+   _llvm_version = '>= 18.0.0'
+@@ -1769,9 +1778,16 @@ _shared_llvm = get_option('shared-llvm') \
+   .disable_auto_if(host_machine.system() == 'windows') \
+   .allowed()
+ 
++_llvm_method = 'config-tool'
++if host_machine.system() == 'windows'
++  _llvm_method = 'auto'
++elif host_machine.system() == 'silica'
++  _llvm_method = 'cmake'
++endif
++
+ dep_llvm = dependency(
+   'llvm',
+-  method : host_machine.system() == 'windows' ? 'auto' : 'config-tool',
++  method : _llvm_method,
+   version : _llvm_version,
+   modules : llvm_modules,
+   optional_modules : llvm_optional_modules,
 diff --git a/meson.options b/meson.options
 index 63d78be..68170d2 100644
 --- a/meson.options
@@ -586,6 +614,28 @@ index b9baa09..832f412 100644
    if with_platform_android
      deps_for_egl += [dep_android, idep_u_gralloc]
      files_egl += files('drivers/dri2/platform_android.c')
+diff --git a/src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp b/src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp
+index d2a435c..99b36eb 100644
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp
+@@ -243,7 +243,8 @@ public:
+       LPJit* jit = get_instance();
+       auto &ircl = jit->lljit->getIRCompileLayer();
+       auto &irc = ircl.getCompiler();
+-      auto &sc = dynamic_cast<llvm::orc::SimpleCompiler &>(irc);
++      /* One, because LPJit() asks for no concurrent compilation. */
++      auto &sc = static_cast<llvm::orc::SimpleCompiler &>(irc);
+       jit->lookup_mutex.lock();
+       sc.setObjectCache(objcache);
+       auto func = ExitOnErr(jit->lljit->lookup(*JD, func_name));
+@@ -337,6 +338,7 @@ LPJit::LPJit() :jit_dylib_count(0) {
+    lljit = ExitOnErr(
+       LLJITBuilder()
+          .setJITTargetMachineBuilder(std::move(JTMB))
++         .setSupportConcurrentCompilation(false)
+ #ifdef USE_JITLINK
+          .setObjectLinkingLayerCreator(
+ #if LLVM_VERSION_MAJOR >= 21
 diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
 index b0906bf..e54e6dd 100755
 --- a/src/gallium/drivers/zink/zink_instance.py
@@ -686,6 +736,64 @@ index fba05a0..c088ee1 100644
  };
  
  struct kopper_displaytarget
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 52c70ac..f668914 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1787,11 +1787,14 @@ choose_pdev(struct zink_screen *screen, int64_t dev_major, int64_t dev_minor, ui
+    }
+    VKSCR(GetPhysicalDeviceProperties)(screen->pdev, &screen->info.props);
+ 
+-   /* allow software rendering only if forced by the user */
++#ifndef __silica__
++   /* allow software rendering only if forced by the user; Silica's loader has a
++    * software device exactly when the machine has no GPU to draw with */
+    if (((!cpu || screen->driver_name_is_inferred) && screen->info.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)) {
+       screen->pdev = VK_NULL_HANDLE;
+       return;
+    }
++#endif
+ 
+    screen->info.device_version = screen->info.props.apiVersion;
+ 
+diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
+index 94f1e7f..843d976 100644
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -61,7 +61,8 @@
+     defined(VK_USE_PLATFORM_WIN32_KHR) || \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_METAL_EXT)
++    defined(VK_USE_PLATFORM_METAL_EXT) || \
++    defined(VK_USE_PLATFORM_SILICA)
+ #define LVP_USE_WSI_PLATFORM
+ #endif
+ 
+@@ -110,6 +111,9 @@ static const struct vk_instance_extension_table lvp_instance_extensions_supporte
+ #ifdef VK_USE_PLATFORM_METAL_EXT
+    .EXT_metal_surface                        = true,
+ #endif
++#ifdef VK_USE_PLATFORM_SILICA
++   .SILICA_surface                           = true,
++#endif
+ #ifndef VK_USE_PLATFORM_WIN32_KHR
+    .EXT_headless_surface                     = true,
+ #endif
+diff --git a/src/gallium/targets/lavapipe/meson.build b/src/gallium/targets/lavapipe/meson.build
+index b79e3a4..dd181cb 100644
+--- a/src/gallium/targets/lavapipe/meson.build
++++ b/src/gallium/targets/lavapipe/meson.build
+@@ -8,7 +8,8 @@ libvulkan_lvp = shared_library(
+   link_whole : [ liblavapipe_st ],
+   link_with : [libpipe_loader_static, libgallium, libwsw, libswdri, libws_null, libswkmsdri ],
+   gnu_symbol_visibility : 'hidden',
+-  link_args : [ld_args_bsymbolic, ld_args_gc_sections],
++  link_args : [ld_args_bsymbolic, ld_args_gc_sections, vulkan_icd_link_args],
++  link_depends : vulkan_icd_link_depends,
+   # On Apple systems, "weak" is actually "weak_import", which is slightly different.
+   # The linker still expects a definition for weak symbols at build time, just not at runtime.
+   # We have to forcibly ignore undefined symbols, which unfortunately applies to all symbols.
 diff --git a/src/util/compress.c b/src/util/compress.c
 index 1f4b429..3a06dac 100644
 --- a/src/util/compress.c
@@ -1123,7 +1231,7 @@ index e8b9b2c..098c9eb 100644
        VkResult result = vn_renderer_create_vtest(instance, alloc, renderer);
        if (result == VK_SUCCESS)
 diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
-index 876ef88..f54228f 100644
+index 876ef88..84adee1 100644
 --- a/src/virtio/vulkan/vn_wsi.c
 +++ b/src/virtio/vulkan/vn_wsi.c
 @@ -14,6 +14,7 @@
@@ -1134,7 +1242,7 @@ index 876ef88..f54228f 100644
  #include "vn_image.h"
  #include "vn_instance.h"
  #include "vn_physical_device.h"
-@@ -60,6 +61,25 @@ vn_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+@@ -60,6 +61,19 @@ vn_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
        &physical_dev->instance->base.vk, pName);
  }
  
@@ -1149,25 +1257,17 @@ index 876ef88..f54228f 100644
 +   struct vn_device_memory *mem = vn_device_memory_from_handle(memory);
 +   return vn_renderer_silica_export_bo(mem->base_bo, rows, image);
 +}
-+
-+static void
-+vn_wsi_release_silica_buffer(silica_window_image_t *image)
-+{
-+   silica_gpu_cap_release(image->buffer);
-+}
 +#endif
 +
  VkResult
  vn_wsi_init(struct vn_physical_device *physical_dev)
  {
-@@ -83,6 +103,12 @@ vn_wsi_init(struct vn_physical_device *physical_dev)
+@@ -83,6 +97,10 @@ vn_wsi_init(struct vn_physical_device *physical_dev)
     if (result != VK_SUCCESS)
        return result;
  
 +#ifdef VK_USE_PLATFORM_SILICA
 +   physical_dev->wsi_device.export_silica_buffer = vn_wsi_export_silica_buffer;
-+   physical_dev->wsi_device.release_silica_buffer =
-+      vn_wsi_release_silica_buffer;
 +#endif
 +
     physical_dev->wsi_device.supports_scanout = false;
@@ -1291,7 +1391,7 @@ index 38a83d0..7c57389 100644
    files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m')
  endif
 diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
-index 83c3e12..cf64a55 100644
+index 83c3e12..f7bf5ff 100644
 --- a/src/vulkan/wsi/wsi_common.c
 +++ b/src/vulkan/wsi/wsi_common.c
 @@ -238,6 +238,12 @@ wsi_device_init(struct wsi_device *wsi,
@@ -1317,6 +1417,24 @@ index 83c3e12..cf64a55 100644
  }
  
  VKAPI_ATTR void VKAPI_CALL
+@@ -787,7 +796,7 @@ wsi_create_image(const struct wsi_swapchain *chain,
+       goto fail;
+ 
+    result = wsi->BindImageMemory(chain->device, image->image,
+-                                 image->memory, 0);
++                                 image->memory, image->memory_offset);
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
+@@ -1956,7 +1965,7 @@ wsi_select_device_memory_type(const struct wsi_device *wsi,
+                                  0 /* deny_props */, type_bits);
+ }
+ 
+-static uint32_t
++uint32_t
+ wsi_select_host_memory_type(const struct wsi_device *wsi,
+                             uint32_t type_bits)
+ {
 @@ -2138,7 +2147,7 @@ wsi_cmd_blit_image_to_buffer(VkCommandBuffer cmd_buffer,
                             1, &img_mem_barrier);
  
@@ -1327,7 +1445,7 @@ index 83c3e12..cf64a55 100644
                           vk_format_get_blocksize(info->create.format),
        .bufferImageHeight = 0,
 diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
-index abe771b..a080201 100644
+index abe771b..4a1cb06 100644
 --- a/src/vulkan/wsi/wsi_common.h
 +++ b/src/vulkan/wsi/wsi_common.h
 @@ -51,7 +51,7 @@ struct vk_queue;
@@ -1339,25 +1457,23 @@ index abe771b..a080201 100644
  
  struct wsi_device {
     /* Allocator for the instance */
-@@ -146,6 +146,16 @@ struct wsi_device {
+@@ -146,6 +146,14 @@ struct wsi_device {
        void (*encode_drawable_present)(VkCommandBuffer cmd, void *drawable);
     } metal;
  
 +#ifdef VK_USE_PLATFORM_SILICA
 +   /* Fills in `image->buffer` with a capability for `memory`, which holds
-+    * `rows` rows as `image` describes them. Without this callback a driver
-+    * cannot present to Silica windows. */
++    * `rows` rows as `image` describes them. Without this callback only a
++    * software device can present to Silica windows. */
 +   VkResult (*export_silica_buffer)(VkDevice device, VkDeviceMemory memory,
 +                                    uint32_t rows, silica_window_image_t *image);
-+   /* Gives up a capability no window took. */
-+   void (*release_silica_buffer)(silica_window_image_t *image);
 +#endif
 +
  
     bool sw;
  
 diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
-index 9fe64cf..3c174e6 100644
+index 9fe64cf..fdee1f7 100644
 --- a/src/vulkan/wsi/wsi_common_private.h
 +++ b/src/vulkan/wsi/wsi_common_private.h
 @@ -115,6 +115,9 @@ struct wsi_image_info {
@@ -1370,7 +1486,26 @@ index 9fe64cf..3c174e6 100644
     /* For buffer blit images, the size of the buffer in bytes */
     uint64_t linear_size;
  
-@@ -469,6 +472,11 @@ VkResult wsi_metal_init_wsi(struct wsi_device *wsi_device,
+@@ -184,6 +187,8 @@ struct wsi_image {
+    uint32_t sizes[4];
+    uint32_t offsets[4];
+    uint32_t row_pitches[4];
++   /* Where the image starts in `memory` */
++   uint64_t memory_offset;
+ #ifndef _WIN32
+    int dma_buf_fd;
+ #endif
+@@ -301,6 +306,9 @@ wsi_select_memory_type(const struct wsi_device *wsi,
+ uint32_t
+ wsi_select_device_memory_type(const struct wsi_device *wsi,
+                               uint32_t type_bits);
++uint32_t
++wsi_select_host_memory_type(const struct wsi_device *wsi,
++                            uint32_t type_bits);
+ 
+ bool
+ wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
+@@ -469,6 +477,11 @@ VkResult wsi_metal_init_wsi(struct wsi_device *wsi_device,
                             VkPhysicalDevice physical_device);
  void wsi_metal_finish_wsi(struct wsi_device *wsi_device,
                            const VkAllocationCallbacks *alloc);
@@ -1384,21 +1519,24 @@ index 9fe64cf..3c174e6 100644
  VkResult
 diff --git a/src/vulkan/wsi/wsi_common_silica.c b/src/vulkan/wsi/wsi_common_silica.c
 new file mode 100644
-index 0000000..1067641
+index 0000000..51e4e08
 --- /dev/null
 +++ b/src/vulkan/wsi/wsi_common_silica.c
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,605 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + *
 + * VK_SILICA_surface: a window of the Silica desktop (silica_window.h).
 + *
-+ * The compositor reads windows as rows of pixels. Each image is therefore a
-+ * pair: the image the program draws, in the layout its GPU likes, and a linear
-+ * buffer the GPU copies it into at present. The buffer is lent to the
-+ * compositor as it is, with room above the picture for the window's header.
++ * The compositor reads windows as rows of pixels. With a GPU, each image is
++ * therefore a pair: the image the program draws, in the layout its GPU likes,
++ * and a linear buffer the GPU copies it into at present. A software device
++ * draws rows of pixels in the first place, so there each image is the memory
++ * the compositor reads. Either is lent to the compositor as it is, with room
++ * above the picture for the window's header.
 + */
 +
++#include "silica_gpu_ipc.h"
 +#include "util/macros.h"
 +#include "util/simple_mtx.h"
 +#include "vk_instance.h"
@@ -1435,6 +1573,8 @@ index 0000000..1067641
 +   bool destroyed;
 +
 +   struct wsi_image images[IMAGES];
++   /* What a software device draws into. */
++   silica_frame_t *frames[IMAGES];
 +};
 +VK_DEFINE_NONDISP_HANDLE_CASTS(wsi_silica_swapchain, base.base, VkSwapchainKHR,
 +                               VK_OBJECT_TYPE_SWAPCHAIN_KHR)
@@ -1442,6 +1582,14 @@ index 0000000..1067641
 +/* Guards `replaces`, `replaced_by` and `destroyed` of every swapchain: one may
 + * present while the one it replaces is destroyed. */
 +static simple_mtx_t replace_lock = SIMPLE_MTX_INITIALIZER;
++
++/* Whether programs draw into memory that can be lent as it is. Otherwise the
++ * GPU copies what they drew into a buffer of its driver's. */
++static bool
++draws_into_frames(const struct wsi_device *wsi)
++{
++   return !wsi->export_silica_buffer && wsi->sw && wsi->wants_linear;
++}
 +
 +static silica_window_t *
 +surface_window(VkIcdSurfaceBase *surface)
@@ -1468,7 +1616,7 @@ index 0000000..1067641
 +                               struct wsi_device *wsi_device,
 +                               uint32_t queueFamilyIndex, VkBool32 *pSupported)
 +{
-+   *pSupported = wsi_device->export_silica_buffer != NULL;
++   *pSupported = wsi_device->export_silica_buffer || draws_into_frames(wsi_device);
 +   return VK_SUCCESS;
 +}
 +
@@ -1668,6 +1816,7 @@ index 0000000..1067641
 +   for (uint32_t i = 0; i < IMAGES; i++) {
 +      if (chain->images[i].image != VK_NULL_HANDLE)
 +         wsi_destroy_image(&chain->base, &chain->images[i]);
++      silica_frame_destroy(chain->frames[i]);
 +   }
 +   wsi_swapchain_finish(&chain->base);
 +   vk_free(&alloc, chain);
@@ -1738,6 +1887,92 @@ index 0000000..1067641
 +   return VK_SUCCESS;
 +}
 +
++/* The memory of a software device's image: a frame, which is what can be lent,
++ * with the header's rows first. */
++static VkResult
++create_frame_image_mem(const struct wsi_swapchain *wsi_chain,
++                       const struct wsi_image_info *info,
++                       struct wsi_image *image)
++{
++   struct wsi_silica_swapchain *chain = (struct wsi_silica_swapchain *)wsi_chain;
++   const struct wsi_device *wsi = wsi_chain->wsi;
++   silica_frame_t **frame = &chain->frames[image - chain->images];
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(wsi_chain->device, image->image, &reqs);
++   const VkImageSubresource subresource = {
++      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++   };
++   VkSubresourceLayout layout;
++   wsi->GetImageSubresourceLayout(wsi_chain->device, image->image, &subresource,
++                                  &layout);
++   const uint64_t offset = (uint64_t)chain->size.top * layout.rowPitch;
++   if (layout.offset != 0 || offset % reqs.alignment != 0)
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   void *pixels;
++   *frame = silica_frame_create(offset + reqs.size, &pixels);
++   if (!*frame)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   const VkImportMemoryHostPointerInfoEXT host_ptr_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++      .pHostPointer = pixels,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &host_ptr_info,
++      .allocationSize = offset + reqs.size,
++      .memoryTypeIndex = wsi_select_host_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   VkResult result = wsi->AllocateMemory(wsi_chain->device, &memory_info,
++                                         &wsi_chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++   result = wsi->MapMemory(wsi_chain->device, image->memory, 0, VK_WHOLE_SIZE, 0,
++                           &image->cpu_map);
++   if (result != VK_SUCCESS)
++      return result;
++
++   image->memory_offset = offset;
++   image->num_planes = 1;
++   image->sizes[0] = reqs.size;
++   image->row_pitches[0] = layout.rowPitch;
++   return VK_SUCCESS;
++}
++
++/* Make `image` and, in `lent`, the capability the window gets for it. */
++static VkResult
++create_image(struct wsi_silica_swapchain *chain, struct wsi_image *image,
++             silica_window_image_t *lent)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   const struct wsi_image_info *info = &chain->base.image_info;
++
++   VkResult result = wsi_create_image(&chain->base, info, image);
++   if (result != VK_SUCCESS) {
++      /* It has cleaned up after itself. */
++      image->image = VK_NULL_HANDLE;
++      return result;
++   }
++
++   *lent = (silica_window_image_t){
++      .size = chain->size,
++      .stride = draws_into_frames(wsi) ? image->row_pitches[0] : info->linear_stride,
++      .format = FORMAT_BGRA8,
++      .pixels = image->cpu_map,
++   };
++   if (!draws_into_frames(wsi)) {
++      lent->kind = SILICA_WINDOW_GPU_BUFFER;
++      return wsi->export_silica_buffer(chain->base.device, image->blit.memory,
++                                       chain->size.top + chain->size.height, lent);
++   }
++   lent->kind = SILICA_WINDOW_FRAME;
++   lent->buffer = silica_frame_lend(chain->frames[image - chain->images]);
++   return lent->buffer ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
++}
++
 +static VkResult
 +wsi_silica_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
 +                                    VkDevice device,
@@ -1786,32 +2021,23 @@ index 0000000..1067641
 +   };
 +
 +   struct wsi_image_info *info = &chain->base.image_info;
-+   if (chain->base.blit.type != WSI_SWAPCHAIN_BUFFER_BLIT) {
-+      /* MESA_VK_WSI_DEBUG=linear: no room for the header in such an image. */
++   const bool frames = draws_into_frames(wsi_device);
++   if (chain->base.blit.type !=
++       (frames ? WSI_SWAPCHAIN_NO_BLIT : WSI_SWAPCHAIN_BUFFER_BLIT)) {
++      /* MESA_VK_WSI_DEBUG asks for the other kind of image. */
 +      result = VK_ERROR_INITIALIZATION_FAILED;
 +      goto fail;
 +   }
-+   info->linear_offset = (uint64_t)size.top * info->linear_stride;
-+   /* Whole pages, which is what can be lent. */
-+   info->linear_size = align64(info->linear_size + info->linear_offset, 4096);
++   if (frames) {
++      info->create_mem = create_frame_image_mem;
++   } else {
++      info->linear_offset = (uint64_t)size.top * info->linear_stride;
++      /* Whole pages, which is what can be lent. */
++      info->linear_size = align64(info->linear_size + info->linear_offset, 4096);
++   }
 +
 +   for (uint32_t i = 0; i < IMAGES; i++) {
-+      struct wsi_image *image = &chain->images[i];
-+      result = wsi_create_image(&chain->base, info, image);
-+      if (result != VK_SUCCESS) {
-+         /* It has cleaned up after itself. */
-+         image->image = VK_NULL_HANDLE;
-+         goto fail;
-+      }
-+
-+      images[i] = (silica_window_image_t){
-+         .size = chain->size,
-+         .stride = info->linear_stride,
-+         .format = FORMAT_BGRA8,
-+         .pixels = image->cpu_map,
-+      };
-+      result = wsi_device->export_silica_buffer(
-+         device, image->blit.memory, size.top + chain->size.height, &images[i]);
++      result = create_image(chain, &chain->images[i], &images[i]);
 +      if (result != VK_SUCCESS)
 +         goto fail;
 +      lent++;
@@ -1846,7 +2072,7 @@ index 0000000..1067641
 +
 +fail:
 +   for (uint32_t i = 0; i < lent; i++)
-+      wsi_device->release_silica_buffer(&images[i]);
++      silica_gpu_cap_release(images[i].buffer);
 +   swapchain_free(chain);
 +   return result;
 +}

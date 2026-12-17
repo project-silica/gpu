@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Offline cross-build of Silica's capability-native hardware GPU userspace stack:
+# Offline cross-build of Silica's capability-native graphics userspace stack:
 #   - `libsilica_gpu_ipc.a`   (Rust C-ABI client for `silica.gpu.*` + `Surface::attach_gpu_buffer`)
 #   - `libvulkan_silica.so`   (Mesa 25.3.6 Venus Vulkan 1.3 ICD over `silica.gpu.*`)
+#   - `libvulkan_lvp.so`      (Mesa 25.3.6 software Vulkan driver, for machines without a 3D GPU)
 #   - `libvulkan.so.1`        (Capability-native Silica Vulkan 1.3 loader)
 #   - `libgallium-25.3.6.so`  (Mesa 25.3.6 Zink OpenGL ES 3.2 -> Vulkan driver)
 #   - `libEGL.so.1`           (Mesa EGL 1.5 with native Silica surfaceless/Zink platform)
@@ -19,6 +20,9 @@ SYSROOT=${SILICA_SYSROOT:-$WS/target/sysroot-x86_64-unknown-silica}
 OUT_DIR=${SILICA_GPU_DIST:-$WS/target/gpu-dist}
 BUILD_ROOT=${SILICA_GPU_BUILD:-$WS/target/gpu-build}
 PYTHON_BIN=${SILICA_GPU_PYTHON:-}
+LLVM_SRC=$WS/llvm-project
+LLVM_HOST_BUILD=${SILICA_LLVM_BUILD:-$WS/target/llvm-build}
+LLVM_LIBS=${SILICA_LLVM_LIBS:-$WS/target/llvm-libs-silica}
 
 BUNDLE=0
 for arg in "$@"; do
@@ -45,7 +49,7 @@ fi
   exit 1
 }
 
-echo "[gpu] 1/4 building silica-gpu-ipc (x86_64-unknown-silica)..."
+echo "[gpu] 1/5 building silica-gpu-ipc (x86_64-unknown-silica)..."
 (
   cd "$GPU_DIR"
   CARGO_TARGET_DIR="$BUILD_ROOT/cargo-target" \
@@ -54,30 +58,67 @@ echo "[gpu] 1/4 building silica-gpu-ipc (x86_64-unknown-silica)..."
 IPC_LIBDIR="$BUILD_ROOT/cargo-target/x86_64-unknown-silica/release"
 [ -f "$IPC_LIBDIR/libsilica_gpu_ipc.a" ] || { echo "error: missing $IPC_LIBDIR/libsilica_gpu_ipc.a" >&2; exit 1; }
 
-echo "[gpu] 2/4 preparing patched Mesa 25.3.6 source tree..."
+echo "[gpu] 2/5 preparing patched Mesa 25.3.6 source tree..."
 MESA_SRC="$BUILD_ROOT/mesa-src"
 MESA_BUILD="$BUILD_ROOT/mesa-build"
-rm -rf "$MESA_SRC" "$MESA_BUILD"
+MESA_SOFTWARE_BUILD="$BUILD_ROOT/mesa-software-build"
+rm -rf "$MESA_SRC" "$MESA_BUILD" "$MESA_SOFTWARE_BUILD"
 mkdir -p "$BUILD_ROOT"
 cp -a "$GPU_DIR/third_party/mesa" "$MESA_SRC"
 git -C "$MESA_SRC" apply "$GPU_DIR/patches/mesa/0001-silica-venus-and-zink-support.patch"
 cp "$GPU_DIR/src/venus/vn_renderer_silica.c" "$MESA_SRC/src/virtio/vulkan/vn_renderer_silica.c"
 
+# LLVM's x86 code generator as a library for Silica: what the software driver
+# turns shaders into machine code with. Built once for each revision of LLVM and
+# of the C library.
+LLVM_KEY="$(git -C "$LLVM_SRC" rev-parse HEAD) $(git -C "$LLVM_SRC" diff HEAD | sha256sum | cut -d' ' -f1) $(sha256sum <"$SYSROOT/lib/libc.so" | cut -d' ' -f1)"
+if [ "$(cat "$LLVM_LIBS/built-from" 2>/dev/null)" = "$LLVM_KEY" ]; then
+  echo "[gpu] 3/5 LLVM for Silica is up to date"
+else
+  echo "[gpu] 3/5 building LLVM for Silica..."
+  [ -x "$LLVM_HOST_BUILD/bin/llvm-tblgen" ] || { echo "error: missing $LLVM_HOST_BUILD/bin/llvm-tblgen (run ./tools/toolchain.sh first)" >&2; exit 1; }
+  rm -rf "${LLVM_LIBS:?}"
+  cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$BUILD_ROOT/llvm" \
+    -DCMAKE_TOOLCHAIN_FILE="$LLVM_SRC/silica/cmake/silica-x86_64.cmake" \
+    -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DCMAKE_INSTALL_PREFIX="$LLVM_LIBS" \
+    -DLLVM_HOST_TRIPLE=x86_64-unknown-silica \
+    -DLLVM_TARGETS_TO_BUILD=X86 \
+    -DLLVM_TABLEGEN="$LLVM_HOST_BUILD/bin/llvm-tblgen" \
+    -DLLVM_INCLUDE_{TOOLS,UTILS,TESTS,EXAMPLES,BENCHMARKS,DOCS}=OFF \
+    -DLLVM_ENABLE_{ZLIB,ZSTD,LIBXML2,LIBEDIT,LIBPFM,CURL,HTTPLIB}=OFF
+  ninja -C "$BUILD_ROOT/llvm" install >"$BUILD_ROOT/llvm.log" || { tail -40 "$BUILD_ROOT/llvm.log" >&2; exit 1; }
+  echo "$LLVM_KEY" >"$LLVM_LIBS/built-from"
+fi
+
 CROSS_FILE="$BUILD_ROOT/mesa-silica-x86_64.cross"
 cat >"$CROSS_FILE" <<EOF
+[constants]
+target = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT']
+compile = ['-march=x86-64-v3', '-fPIC', '-I$GPU_DIR/include']
+link = ['-fuse-ld=lld', '-L$IPC_LIBDIR', '-lsilica_gpu_ipc', '$SYSROOT/lib/ld-silica.so']
+
 [binaries]
-c = '$LLVM_BIN/clang'
-cpp = '$LLVM_BIN/clang++'
+c = ['$LLVM_BIN/clang'] + target
+cpp = ['$LLVM_BIN/clang++'] + target
 ar = '$LLVM_BIN/llvm-ar'
 strip = '$LLVM_BIN/llvm-strip'
+cmake = 'cmake'
 pkg-config = '/usr/bin/false'
 python3 = '$PYTHON_BIN'
 
 [built-in options]
-c_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-march=x86-64-v3', '-fPIC', '-I$GPU_DIR/include']
-cpp_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-march=x86-64-v3', '-fPIC', '-I$GPU_DIR/include']
-c_link_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-L$IPC_LIBDIR', '-lsilica_gpu_ipc', '$SYSROOT/lib/ld-silica.so']
-cpp_link_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-L$IPC_LIBDIR', '-lsilica_gpu_ipc', '$SYSROOT/lib/ld-silica.so']
+c_args = compile
+cpp_args = compile
+c_link_args = link
+cpp_link_args = link
+cmake_prefix_path = ['$LLVM_LIBS']
+
+[properties]
+cmake_toolchain_file = '$LLVM_SRC/silica/cmake/silica-x86_64.cmake'
+
+[cmake]
+CMAKE_FIND_ROOT_PATH = '$LLVM_LIBS'
 
 [host_machine]
 system = 'silica'
@@ -86,42 +127,50 @@ cpu = 'x86-64-v3'
 endian = 'little'
 EOF
 
-echo "[gpu] 3/4 building Mesa Venus ICD + Zink + EGL + GLESv2 (offline)..."
-meson setup "$MESA_BUILD" "$MESA_SRC" \
-  --cross-file "$CROSS_FILE" \
-  --wrap-mode=nodownload \
-  --buildtype=minsize \
-  -Dplatforms=silica \
-  -Dvulkan-drivers=virtio \
-  -Dgallium-drivers=zink \
-  -Degl=enabled \
-  -Dgles1=disabled \
-  -Dgles2=enabled \
-  -Dopengl=false \
-  -Dglx=disabled \
-  -Dglvnd=disabled \
-  -Dgbm=disabled \
-  -Dexpat=disabled \
-  -Dllvm=disabled \
-  -Dshared-llvm=disabled \
-  -Dzstd=disabled \
-  -Dzlib=disabled \
-  -Dxmlconfig=disabled \
-  -Dlibunwind=disabled \
-  -Dlmsensors=disabled \
-  -Dvalgrind=disabled \
-  -Dselinux=false \
-  -Dshader-cache=enabled \
-  -Dshader-cache-max-size=256M \
-  -Dbuild-tests=false \
-  -Dcpp_rtti=false
+setup_mesa() { # <build directory> <options that differ>...
+  local build=$1; shift
+  meson setup "$build" "$MESA_SRC" \
+    --cross-file "$CROSS_FILE" \
+    --wrap-mode=nodownload \
+    --buildtype=minsize \
+    -Dplatforms=silica \
+    -Dgles1=disabled \
+    -Dopengl=false \
+    -Dglx=disabled \
+    -Dglvnd=disabled \
+    -Dgbm=disabled \
+    -Dexpat=disabled \
+    -Dshared-llvm=disabled \
+    -Dzstd=disabled \
+    -Dzlib=disabled \
+    -Dxmlconfig=disabled \
+    -Dlibunwind=disabled \
+    -Dlmsensors=disabled \
+    -Dvalgrind=disabled \
+    -Dselinux=false \
+    -Dshader-cache=enabled \
+    -Dshader-cache-max-size=256M \
+    -Dbuild-tests=false \
+    -Dcpp_rtti=false \
+    "$@"
+}
 
-ninja -C "$MESA_BUILD" -j"$(nproc)"
+echo "[gpu] 4/5 building Mesa: Venus, Zink, EGL, GLESv2, and the software driver (offline)..."
+setup_mesa "$MESA_BUILD" \
+  -Dvulkan-drivers=virtio -Dgallium-drivers=zink -Degl=enabled -Dgles2=enabled -Dllvm=disabled
+# The software driver is a library of its own, so that LLVM is in no program
+# that draws with a GPU.
+setup_mesa "$MESA_SOFTWARE_BUILD" \
+  -Dvulkan-drivers=swrast -Dgallium-drivers=llvmpipe -Degl=disabled -Dgles2=disabled \
+  -Dllvm=enabled -Dllvm-orcjit=true
+ninja -C "$MESA_BUILD"
+ninja -C "$MESA_SOFTWARE_BUILD" src/gallium/targets/lavapipe/libvulkan_lvp.so
 
-echo "[gpu] 4/4 installing libraries, building libvulkan.so.1 & gpu-e2e-test..."
+echo "[gpu] 5/5 installing libraries, building libvulkan.so.1 & gpu-e2e-test..."
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 DESTDIR="$OUT_DIR" meson install -C "$MESA_BUILD" --no-rebuild >/dev/null
+cp "$MESA_SOFTWARE_BUILD/src/gallium/targets/lavapipe/libvulkan_lvp.so" "$OUT_DIR/usr/local/lib/"
 
 "$LLVM_BIN/clang" --target=x86_64-unknown-silica \
   --sysroot="$SYSROOT" \
@@ -161,6 +210,7 @@ if [ "$BUNDLE" = 1 ]; then
     mkdir -p "$STAGE" "$BUNDLE_DIR/files"
     cp "$OUT_DIR/usr/local/lib/libvulkan.so.1" "$STAGE/libvulkan.so.1"
     cp "$OUT_DIR/usr/local/lib/libvulkan_silica.so" "$STAGE/libvulkan_silica.so"
+    cp "$OUT_DIR/usr/local/lib/libvulkan_lvp.so" "$STAGE/libvulkan_lvp.so"
     cp "$OUT_DIR/usr/local/lib/libEGL.so.1.0.0" "$STAGE/libEGL.so.1"
     cp "$OUT_DIR/usr/local/lib/libGLESv2.so.2.0.0" "$STAGE/libGLESv2.so.2"
     cp "$OUT_DIR/usr/local/lib/libgallium-25.3.6.so" "$STAGE/libgallium-25.3.6.so"

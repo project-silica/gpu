@@ -1,12 +1,12 @@
 /*
- * A window that GPU drivers present to (the EGLNativeWindowType of Silica's
+ * A window that graphics drivers present to (the EGLNativeWindowType of Silica's
  * EGL, and the window of VK_SILICA_surface).
  *
  * The program's window toolkit owns the compositor surface and provides this
- * table. The driver asks it for the size to draw, hands it each image's
- * silica.gpu.Buffer, and names the image to show. The toolkit draws the window
- * header into the rows above the picture and lends the buffer to the compositor,
- * so the driver holds no window authority and no pixel is copied to the CPU.
+ * table. The driver asks it for the size to draw, hands it the memory of each
+ * image, and names the image to show. The toolkit draws the window header into
+ * the rows above the picture and lends the memory to the compositor, so the
+ * driver holds no window authority and no pixel is copied on the way.
  *
  * Every function may be called from any thread, and not from inside another.
  *
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define SILICA_WINDOW_VERSION 1u
+#define SILICA_WINDOW_VERSION 2u
 
 /* Images a driver may have at once: the one shown and the one drawn. */
 #define SILICA_WINDOW_IMAGES 2u
@@ -41,6 +41,14 @@ typedef struct silica_window_size {
     uint32_t top;
 } silica_window_size_t;
 
+/* What an image's memory is. */
+typedef enum silica_window_memory {
+    /* A silica.gpu.Buffer, which the GPU writes. */
+    SILICA_WINDOW_GPU_BUFFER = 1,
+    /* A frame of this program's, which a software device writes. */
+    SILICA_WINDOW_FRAME = 2,
+} silica_window_memory_t;
+
 /* One image: `top + height` rows of `stride` bytes, BGRA, 8 bits each,
  * premultiplied, first row at the top. */
 typedef struct silica_window_image {
@@ -48,8 +56,10 @@ typedef struct silica_window_image {
     uint32_t stride;
     /* Virtio format of the pixels (VIRTIO_GPU_FORMAT_*). */
     uint32_t format;
-    /* Slot of an exported silica.gpu.Buffer capability; the toolkit owns it. */
+    /* Slot of a capability for the memory, to lend; the toolkit owns it. */
     uint64_t buffer;
+    /* silica_window_memory_t */
+    uint32_t kind;
     /* The same memory in this program, until the images are released. */
     void *pixels;
 } silica_window_image_t;
@@ -71,7 +81,7 @@ typedef struct silica_window {
     uint64_t (*set_images)(void *data, const silica_window_image_t *images, uint32_t count);
     /* Release the images `set_images` named, unless newer ones took their place. */
     void (*release_images)(void *data, uint64_t images);
-    /* Show image `index`, which the GPU has finished. `damage` (picture pixels)
+    /* Show image `index`, which is finished. `damage` (picture pixels)
      * is what changed since the image shown before; none means all of it. When
      * this returns, the other image is the driver's to draw into. */
     silica_window_result_t (*present)(void *data, uint64_t images, uint32_t index,
