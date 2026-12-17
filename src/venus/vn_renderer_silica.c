@@ -8,15 +8,17 @@
  */
 
 #include "virtio/virtio-gpu/venus_hw.h"
+#include "util/cnd_monotonic.h"
 #include "util/os_misc.h"
+#include "util/os_time.h"
 #include "util/simple_mtx.h"
 #include "util/sparse_array.h"
+#include "util/timespec.h"
 #include "util/u_process.h"
 
 #include "vn_renderer_internal.h"
 #include "silica_gpu_ipc.h"
 
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,11 +37,7 @@ struct silica_bo {
 
 struct silica_sync {
    struct vn_renderer_sync base;
-   pthread_mutex_t lock;
-   pthread_cond_t cond;
    uint64_t value;
-   uint64_t pending_value;
-   silica_gpu_fence_t *pending_fence;
 };
 
 struct silica_renderer {
@@ -47,6 +45,9 @@ struct silica_renderer {
    struct vn_instance *instance;
 
    simple_mtx_t lock;
+   /* Of every sync's value; `sync_changed` when one becomes another. */
+   mtx_t sync_lock;
+   struct u_cnd_monotonic sync_changed;
    silica_gpu_device_t *dev;
    silica_gpu_ctx_t *ctx;
    silica_gpu_device_info_t dev_info;
@@ -64,7 +65,10 @@ struct silica_renderer {
 };
 
 /* -------------------------------------------------------------------------
- * Sync (timeline counter backed by real Virtio-GPU hardware fences)
+ * Sync (a value that only submissions and the host's caller advance)
+ *
+ * A submission that advances syncs is finished when silica_submit returns, so
+ * none is ever on its way and there is nothing but the value to wait on.
  * ------------------------------------------------------------------------- */
 
 static VkResult
@@ -73,94 +77,61 @@ silica_sync_create(struct vn_renderer *renderer,
                    uint32_t flags,
                    struct vn_renderer_sync **out_sync)
 {
-   (void)renderer;
-   (void)flags;
    struct silica_sync *sync = calloc(1, sizeof(*sync));
    if (!sync)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-   pthread_mutex_init(&sync->lock, NULL);
-   pthread_cond_init(&sync->cond, NULL);
    sync->value = initial_val;
-   sync->pending_value = initial_val;
-   sync->pending_fence = NULL;
-   sync->base.sync_id = (uint32_t)(uintptr_t)sync;
    *out_sync = &sync->base;
    return VK_SUCCESS;
 }
 
 static void
 silica_sync_destroy(struct vn_renderer *renderer,
-                    struct vn_renderer_sync *_sync)
+                    struct vn_renderer_sync *sync)
 {
-   (void)renderer;
-   struct silica_sync *sync = (struct silica_sync *)_sync;
-   if (!sync)
-      return;
-   pthread_mutex_lock(&sync->lock);
-   if (sync->pending_fence) {
-      silica_gpu_fence_destroy(sync->pending_fence);
-      sync->pending_fence = NULL;
-   }
-   pthread_mutex_unlock(&sync->lock);
-   pthread_cond_destroy(&sync->cond);
-   pthread_mutex_destroy(&sync->lock);
    free(sync);
+}
+
+static void
+silica_sync_set(struct vn_renderer *renderer,
+                struct vn_renderer_sync *sync,
+                uint64_t val)
+{
+   struct silica_renderer *sr = (struct silica_renderer *)renderer;
+   mtx_lock(&sr->sync_lock);
+   ((struct silica_sync *)sync)->value = val;
+   u_cnd_monotonic_broadcast(&sr->sync_changed);
+   mtx_unlock(&sr->sync_lock);
 }
 
 static VkResult
 silica_sync_reset(struct vn_renderer *renderer,
-                  struct vn_renderer_sync *_sync,
+                  struct vn_renderer_sync *sync,
                   uint64_t initial_val)
 {
-   (void)renderer;
-   struct silica_sync *sync = (struct silica_sync *)_sync;
-   pthread_mutex_lock(&sync->lock);
-   if (sync->pending_fence) {
-      silica_gpu_fence_destroy(sync->pending_fence);
-      sync->pending_fence = NULL;
-   }
-   sync->value = initial_val;
-   sync->pending_value = initial_val;
-   pthread_mutex_unlock(&sync->lock);
+   silica_sync_set(renderer, sync, initial_val);
    return VK_SUCCESS;
 }
 
 static VkResult
 silica_sync_read(struct vn_renderer *renderer,
-                 struct vn_renderer_sync *_sync,
+                 struct vn_renderer_sync *sync,
                  uint64_t *val)
 {
-   (void)renderer;
-   struct silica_sync *sync = (struct silica_sync *)_sync;
-   pthread_mutex_lock(&sync->lock);
-   if (sync->pending_fence) {
-      if (silica_gpu_fence_wait(sync->pending_fence, 1) == SILICA_GPU_OK) {
-         silica_gpu_fence_destroy(sync->pending_fence);
-         sync->pending_fence = NULL;
-         if (sync->pending_value > sync->value)
-            sync->value = sync->pending_value;
-      }
-   }
-   *val = sync->value;
-   pthread_mutex_unlock(&sync->lock);
+   struct silica_renderer *sr = (struct silica_renderer *)renderer;
+   mtx_lock(&sr->sync_lock);
+   *val = ((struct silica_sync *)sync)->value;
+   mtx_unlock(&sr->sync_lock);
    return VK_SUCCESS;
 }
 
 static VkResult
 silica_sync_write(struct vn_renderer *renderer,
-                  struct vn_renderer_sync *_sync,
+                  struct vn_renderer_sync *sync,
                   uint64_t val)
 {
-   (void)renderer;
-   struct silica_sync *sync = (struct silica_sync *)_sync;
-   pthread_mutex_lock(&sync->lock);
-   if (val > sync->value)
-      sync->value = val;
-   if (val > sync->pending_value)
-      sync->pending_value = val;
-   pthread_cond_broadcast(&sync->cond);
-   pthread_mutex_unlock(&sync->lock);
+   silica_sync_set(renderer, sync, val);
    return VK_SUCCESS;
 }
 
@@ -224,6 +195,18 @@ silica_bo_destroy(struct vn_renderer *renderer, struct vn_renderer_bo *_bo)
    }
    bo->base.mmap_ptr = NULL;
    return true;
+}
+
+VkResult
+vn_renderer_silica_export_bo(struct vn_renderer_bo *_bo,
+                             uint32_t rows,
+                             silica_window_image_t *image)
+{
+   struct silica_bo *bo = (struct silica_bo *)_bo;
+   const int rc =
+      silica_gpu_buf_export(bo->buf, image->size.width, rows, image->stride,
+                            image->format, &image->buffer);
+   return rc == SILICA_GPU_OK ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
 }
 
 static void *
@@ -340,91 +323,49 @@ silica_submit(struct vn_renderer *renderer,
    struct silica_renderer *sr = (struct silica_renderer *)renderer;
    for (uint32_t i = 0; i < submit->batch_count; i++) {
       const struct vn_renderer_submit_batch *b = &submit->batches[i];
-      if (b->cs_size == 0) {
-         for (uint32_t s = 0; s < b->sync_count; s++)
-            silica_sync_write(renderer, b->syncs[s], b->sync_values[s]);
-         continue;
-      }
-      const bool want_fence = b->sync_count > 0;
-      silica_gpu_fence_t *fence = NULL;
-      uint64_t seq = 0;
-      simple_mtx_lock(&sr->lock);
-      int rc = silica_gpu_ctx_submit_3d(
-         sr->ctx, b->cs_data, (uint32_t)b->cs_size, (uint8_t)b->ring_idx,
-         want_fence, want_fence ? &fence : NULL, &seq);
-      simple_mtx_unlock(&sr->lock);
-      if (rc != SILICA_GPU_OK) {
-         if (fence)
-            silica_gpu_fence_destroy(fence);
+      if (b->cs_size &&
+          silica_gpu_ctx_submit(sr->ctx, b->cs_data, b->cs_size, b->ring_idx,
+                                b->sync_count > 0) != SILICA_GPU_OK)
          return VK_ERROR_DEVICE_LOST;
-      }
-      if (want_fence && fence) {
-         if (b->sync_count == 1) {
-            struct silica_sync *sy = (struct silica_sync *)b->syncs[0];
-            pthread_mutex_lock(&sy->lock);
-            if (sy->pending_fence)
-               silica_gpu_fence_destroy(sy->pending_fence);
-            sy->pending_fence = fence;
-            sy->pending_value = b->sync_values[0];
-            pthread_mutex_unlock(&sy->lock);
-         } else {
-            /* Multiple sync targets share one submission fence: wait via kernel Notification and advance all. */
-            int wrc = silica_gpu_fence_wait(fence, 0);
-            silica_gpu_fence_destroy(fence);
-            if (wrc != SILICA_GPU_OK)
-               return VK_ERROR_DEVICE_LOST;
-            for (uint32_t s = 0; s < b->sync_count; s++)
-               silica_sync_write(renderer, b->syncs[s], b->sync_values[s]);
-         }
-      }
+      for (uint32_t s = 0; s < b->sync_count; s++)
+         silica_sync_set(renderer, b->syncs[s], b->sync_values[s]);
    }
    return VK_SUCCESS;
+}
+
+/* Whether the syncs have their values: all of them, or with `wait_any` one. */
+static bool
+silica_reached(const struct vn_renderer_wait *wait)
+{
+   for (uint32_t i = 0; i < wait->sync_count; i++) {
+      const struct silica_sync *sync = (const struct silica_sync *)wait->syncs[i];
+      if ((sync->value >= wait->sync_values[i]) == wait->wait_any)
+         return wait->wait_any;
+   }
+   return !wait->wait_any;
 }
 
 static VkResult
 silica_wait(struct vn_renderer *renderer, const struct vn_renderer_wait *wait)
 {
-   (void)renderer;
-   for (uint32_t i = 0; i < wait->sync_count; i++) {
-      struct silica_sync *sy = (struct silica_sync *)wait->syncs[i];
-      const uint64_t target = wait->sync_values[i];
-      pthread_mutex_lock(&sy->lock);
-      if (sy->value >= target) {
-         pthread_mutex_unlock(&sy->lock);
-         if (wait->wait_any)
-            return VK_SUCCESS;
-         continue;
-      }
-      silica_gpu_fence_t *fence = sy->pending_fence;
-      sy->pending_fence = NULL;
-      uint64_t pval = sy->pending_value;
-      pthread_mutex_unlock(&sy->lock);
+   struct silica_renderer *sr = (struct silica_renderer *)renderer;
+   const int64_t deadline = os_time_get_absolute_timeout(wait->timeout);
+   struct timespec until;
+   timespec_from_nsec(&until, deadline);
 
-      if (fence) {
-         uint64_t tmo = (wait->timeout == UINT64_MAX) ? 0 : wait->timeout;
-         int rc = silica_gpu_fence_wait(fence, tmo);
-         if (rc == SILICA_GPU_OK) {
-            silica_gpu_fence_destroy(fence);
-            pthread_mutex_lock(&sy->lock);
-            if (pval > sy->value)
-               sy->value = pval;
-            bool met = sy->value >= target;
-            pthread_cond_broadcast(&sy->cond);
-            pthread_mutex_unlock(&sy->lock);
-            if (met && wait->wait_any)
-               return VK_SUCCESS;
-         } else {
-            pthread_mutex_lock(&sy->lock);
-            if (!sy->pending_fence)
-               sy->pending_fence = fence;
-            else
-               silica_gpu_fence_destroy(fence);
-            pthread_mutex_unlock(&sy->lock);
-            return (rc == SILICA_GPU_ERR_TIMEOUT) ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
-         }
+   mtx_lock(&sr->sync_lock);
+   bool reached;
+   while (!(reached = silica_reached(wait))) {
+      if (deadline == OS_TIMEOUT_INFINITE)
+         u_cnd_monotonic_wait(&sr->sync_changed, &sr->sync_lock);
+      else if (u_cnd_monotonic_timedwait(&sr->sync_changed, &sr->sync_lock,
+                                         &until) == thrd_timedout) {
+         reached = silica_reached(wait);
+         break;
       }
    }
-   return VK_SUCCESS;
+   mtx_unlock(&sr->sync_lock);
+   return reached ? VK_SUCCESS : VK_TIMEOUT;
 }
 
 /* -------------------------------------------------------------------------
@@ -443,6 +384,8 @@ silica_destroy(struct vn_renderer *renderer, const VkAllocationCallbacks *alloc)
       silica_gpu_close(sr->dev);
    util_sparse_array_finish(&sr->shmem_array);
    util_sparse_array_finish(&sr->bo_array);
+   u_cnd_monotonic_destroy(&sr->sync_changed);
+   mtx_destroy(&sr->sync_lock);
    simple_mtx_destroy(&sr->lock);
    vk_free(alloc, sr);
 }
@@ -482,6 +425,8 @@ vn_renderer_create_silica(struct vn_instance *instance,
 
    sr->instance = instance;
    simple_mtx_init(&sr->lock, mtx_plain);
+   mtx_init(&sr->sync_lock, mtx_plain);
+   u_cnd_monotonic_init(&sr->sync_changed);
    util_sparse_array_init(&sr->shmem_array, sizeof(struct silica_shmem), 1024);
    util_sparse_array_init(&sr->bo_array, sizeof(struct silica_bo), 1024);
 

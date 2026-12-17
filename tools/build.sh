@@ -49,7 +49,7 @@ echo "[gpu] 1/4 building silica-gpu-ipc (x86_64-unknown-silica)..."
 (
   cd "$GPU_DIR"
   CARGO_TARGET_DIR="$BUILD_ROOT/cargo-target" \
-    cargo +silica-x86_64 build --release --target x86_64-unknown-silica -p silica-gpu-ipc
+    "$WS/os/tools/silica-cargo.sh" build --release --target x86_64-unknown-silica -p silica-gpu-ipc
 )
 IPC_LIBDIR="$BUILD_ROOT/cargo-target/x86_64-unknown-silica/release"
 [ -f "$IPC_LIBDIR/libsilica_gpu_ipc.a" ] || { echo "error: missing $IPC_LIBDIR/libsilica_gpu_ipc.a" >&2; exit 1; }
@@ -74,8 +74,8 @@ pkg-config = '/usr/bin/false'
 python3 = '$PYTHON_BIN'
 
 [built-in options]
-c_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-march=x86-64-v3', '-fPIC', '-D_DEFAULT_SOURCE', '-I$GPU_DIR/include']
-cpp_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-march=x86-64-v3', '-fPIC', '-D_DEFAULT_SOURCE', '-I$GPU_DIR/include']
+c_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-march=x86-64-v3', '-fPIC', '-I$GPU_DIR/include']
+cpp_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-march=x86-64-v3', '-fPIC', '-I$GPU_DIR/include']
 c_link_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-L$IPC_LIBDIR', '-lsilica_gpu_ipc', '$SYSROOT/lib/ld-silica.so']
 cpp_link_args = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT', '-fuse-ld=lld', '-L$IPC_LIBDIR', '-lsilica_gpu_ipc', '$SYSROOT/lib/ld-silica.so']
 
@@ -91,7 +91,7 @@ meson setup "$MESA_BUILD" "$MESA_SRC" \
   --cross-file "$CROSS_FILE" \
   --wrap-mode=nodownload \
   --buildtype=minsize \
-  -Dplatforms= \
+  -Dplatforms=silica \
   -Dvulkan-drivers=virtio \
   -Dgallium-drivers=zink \
   -Degl=enabled \
@@ -111,7 +111,8 @@ meson setup "$MESA_BUILD" "$MESA_SRC" \
   -Dlmsensors=disabled \
   -Dvalgrind=disabled \
   -Dselinux=false \
-  -Dshader-cache=disabled \
+  -Dshader-cache=enabled \
+  -Dshader-cache-max-size=256M \
   -Dbuild-tests=false \
   -Dcpp_rtti=false
 
