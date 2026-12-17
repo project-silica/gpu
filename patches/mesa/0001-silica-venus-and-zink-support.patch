@@ -116,7 +116,7 @@ index 0000000..1b98b29
 +
 +#endif
 diff --git a/meson.build b/meson.build
-index 933710e..89c5a34 100644
+index 933710e..bc51728 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -326,7 +326,7 @@ with_vdrm = [
@@ -154,6 +154,16 @@ index 933710e..89c5a34 100644
  
  if with_dri
    if with_glx == 'disabled' and not with_egl and not with_gbm
+@@ -1588,6 +1591,9 @@ endif
+ with_compression = dep_zlib.found() or dep_zstd.found()
+ if with_compression
+   pre_args += '-DHAVE_COMPRESSION'
++elif with_shader_cache and host_machine.system() == 'silica'
++  # What is cached is stored as it is (src/util/compress.c).
++  pre_args += '-DHAVE_COMPRESSION'
+ elif with_shader_cache
+   error('Shader Cache requires compression')
+ endif
 diff --git a/meson.options b/meson.options
 index 63d78be..68170d2 100644
 --- a/meson.options
@@ -676,6 +686,52 @@ index fba05a0..c088ee1 100644
  };
  
  struct kopper_displaytarget
+diff --git a/src/util/compress.c b/src/util/compress.c
+index 1f4b429..3a06dac 100644
+--- a/src/util/compress.c
++++ b/src/util/compress.c
+@@ -24,6 +24,7 @@
+ #ifdef HAVE_COMPRESSION
+ 
+ #include <assert.h>
++#include <string.h>
+ 
+ /* Ensure that zlib uses 'const' in 'z_const' declarations. */
+ #ifndef ZLIB_CONST
+@@ -66,7 +67,7 @@ util_compress_max_compressed_len(size_t in_data_size)
+    size_t num_blocks = (in_data_size + 16383) / 16384; /* round up blocks */
+    return in_data_size + 6 + (num_blocks * 5);
+ #else
+-   STATIC_ASSERT(false);
++   return in_data_size;
+ #endif
+ }
+ 
+@@ -115,7 +116,11 @@ util_compress_deflate(const uint8_t *in_data, size_t in_data_size,
+    (void) deflateEnd(&strm);
+    return compressed_size;
+ #else
+-   STATIC_ASSERT(false);
++   /* Stored as it is. */
++   if (out_buff_size < in_data_size)
++      return 0;
++   memcpy(out_data, in_data, in_data_size);
++   return in_data_size;
+ # endif
+ }
+ 
+@@ -162,7 +167,10 @@ util_compress_inflate(const uint8_t *in_data, size_t in_data_size,
+    (void)inflateEnd(&strm);
+    return true;
+ #else
+-   STATIC_ASSERT(false);
++   if (in_data_size != out_data_size)
++      return false;
++   memcpy(out_data, in_data, in_data_size);
++   return true;
+ #endif
+ }
+ 
 diff --git a/src/util/detect_os.h b/src/util/detect_os.h
 index 7403724..a492a7e 100644
 --- a/src/util/detect_os.h
@@ -702,6 +758,65 @@ index 7403724..a492a7e 100644
  #ifndef DETECT_OS_OPENBSD
  #define DETECT_OS_OPENBSD 0
  #endif
+diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
+index d86153a..05e09f1 100644
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -225,7 +225,11 @@ disk_cache_create(const char *gpu_name, const char *driver_id,
+ 
+    if (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false)) {
+       cache_type = DISK_CACHE_SINGLE_FILE;
+-   } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE", false)) {
++   } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE",
++                                    /* The other keeps its index in memory
++                                     * several programs write, which files
++                                     * of Silica are not. */
++                                    DETECT_OS_SILICA)) {
+       cache_type = DISK_CACHE_DATABASE;
+       /* Since switching the default cache to <mesa_shader_cache_db>, remove the
+        * old cache folder if it hasn't been modified for more than 7 days.
+diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
+index 41de13d..7d8f260 100644
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -910,6 +910,14 @@ disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
+          cache_dir_name = CACHE_DIR_NAME_DB;
+    }
+ 
++#if DETECT_OS_SILICA
++   /* The directory an application is given for what it can make again
++    * (`dir:cache:rw` of its manifest). One that asked for none has no
++    * cache: there is nowhere else it may write.
++    */
++   return concatenate_and_mkdir(mem_ctx, "/cache", cache_dir_name, mkdir);
++#endif
++
+    const char *path = os_get_option_secure("MESA_SHADER_CACHE_DIR");
+ 
+    if (!path) {
+@@ -1107,6 +1115,22 @@ disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
+    int fd = -1;
+    bool mapped = false;
+ 
++#if DETECT_OS_SILICA
++   /* Which keys this program stored. Programs do not write one file's memory
++    * together on Silica, and the database has an index of its own for what is
++    * shared: this one is the program's alone.
++    */
++   size_t index_size = sizeof(*cache->size) + CACHE_INDEX_MAX_KEYS * CACHE_KEY_SIZE;
++   cache->index_mmap = mmap(NULL, index_size, PROT_READ | PROT_WRITE,
++                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   if (cache->index_mmap == MAP_FAILED)
++      return false;
++   cache->index_mmap_size = index_size;
++   cache->size = (p_atomic_uint64_t *) cache->index_mmap;
++   cache->stored_keys = cache->index_mmap + sizeof(uint64_t);
++   return true;
++#endif
++
+    char *path = ralloc_asprintf(mem_ctx, "%s/index", cache->path);
+    if (path == NULL)
+       goto path_fail;
 diff --git a/src/util/libsync.h b/src/util/libsync.h
 index 0acf778..4ff7ae5 100644
 --- a/src/util/libsync.h
@@ -757,6 +872,55 @@ index 0acf778..4ff7ae5 100644
  }
  
  #endif /* DETECT_OS_ANDROID */
+diff --git a/src/util/log.c b/src/util/log.c
+index 39cba6e..89b0daa 100644
+--- a/src/util/log.c
++++ b/src/util/log.c
+@@ -31,7 +31,7 @@
+ #include "util/ralloc.h"
+ #include "util/u_debug.h"
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_SILICA
+ #include <syslog.h>
+ #include "util/u_process.h"
+ #endif
+@@ -138,7 +138,7 @@ mesa_log_init_once(void)
+    }
+ #endif
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_SILICA
+    if (mesa_log_control & MESA_LOG_CONTROL_SYSLOG)
+       openlog(util_get_process_name(), LOG_NDELAY | LOG_PID, LOG_USER);
+ #endif
+@@ -293,7 +293,7 @@ logger_file(enum mesa_log_level level,
+       free(msg);
+ }
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_SILICA
+ 
+ static inline int
+ level_to_syslog(enum mesa_log_level l)
+@@ -326,7 +326,7 @@ logger_syslog(enum mesa_log_level level,
+       free(msg);
+ }
+ 
+-#endif /* DETECT_OS_POSIX */
++#endif /* DETECT_OS_POSIX && !DETECT_OS_SILICA */
+ 
+ #if DETECT_OS_ANDROID
+ 
+@@ -429,7 +429,7 @@ mesa_log_v(enum mesa_log_level level, const char *tag, const char *format,
+                   va_list va);
+    } loggers[] = {
+       { MESA_LOG_CONTROL_FILE, logger_file },
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_SILICA
+       { MESA_LOG_CONTROL_SYSLOG, logger_syslog },
+ #endif
+ #if DETECT_OS_ANDROID
 diff --git a/src/util/os_misc.c b/src/util/os_misc.c
 index 473f619..a9b8bf2 100644
 --- a/src/util/os_misc.c
