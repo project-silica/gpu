@@ -636,6 +636,87 @@ index d2a435c..99b36eb 100644
  #ifdef USE_JITLINK
           .setObjectLinkingLayerCreator(
  #if LLVM_VERSION_MAJOR >= 21
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index d3c977a..08865cc 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -2773,10 +2773,17 @@ tc_buffer_map(struct pipe_context *_pipe,
+ 
+             void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
+                                          0, PIPE_MAP_READ, &box2, &transfer2);
+-            memcpy(&((uint8_t*)tres->cpu_storage)[tres->valid_buffer_range.start],
+-                   ret,
+-                   valid_range_len);
+-            pipe->buffer_unmap(pipe, transfer2);
++            if (ret) {
++               memcpy(&((uint8_t*)tres->cpu_storage)[tres->valid_buffer_range.start],
++                      ret,
++                      valid_range_len);
++               pipe->buffer_unmap(pipe, transfer2);
++            } else {
++               /* The buffer could not be mapped to fill the CPU storage: it is
++                * mapped directly below, or that map fails as this one did. */
++               align_free(tres->cpu_storage);
++               tres->cpu_storage = NULL;
++            }
+ 
+             tc_clear_driver_thread(tc);
+          }
+@@ -2854,8 +2861,11 @@ tc_buffer_map(struct pipe_context *_pipe,
+ 
+    void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
+                                 level, usage, box, transfer);
+-   threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
+-   threaded_transfer(*transfer)->cpu_storage_mapped = false;
++   /* A map that failed (the driver could not map the memory) made no transfer. */
++   if (ret) {
++      threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
++      threaded_transfer(*transfer)->cpu_storage_mapped = false;
++   }
+ 
+    if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
+       tc_clear_driver_thread(tc);
+diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
+index 2afa092..e25c76e 100644
+--- a/src/gallium/drivers/zink/zink_bo.c
++++ b/src/gallium/drivers/zink/zink_bo.c
+@@ -716,17 +716,32 @@ zink_bo_map(struct zink_screen *screen, struct zink_bo *bo)
+       cpu = real->u.real.cpu_ptr;
+       if (!cpu) {
+          VkResult result = VKSCR(MapMemory)(screen->dev, real->mem, 0, real->base.base.size, 0, &cpu);
++         if (result != VK_SUCCESS) {
++            /* Buffers freed for reuse keep their memory, and the device may map
++             * only so much at once: give them back, then try once more. */
++            simple_mtx_unlock(&real->lock);
++            const bool reclaimed = clean_up_buffer_managers(screen);
++            simple_mtx_lock(&real->lock);
++            /* Another thread may have mapped it meanwhile. */
++            cpu = real->u.real.cpu_ptr;
++            if (cpu)
++               result = VK_SUCCESS;
++            else if (reclaimed)
++               result = VKSCR(MapMemory)(screen->dev, real->mem, 0, real->base.base.size, 0, &cpu);
++         }
+          if (result != VK_SUCCESS) {
+             mesa_loge("ZINK: vkMapMemory failed (%s)", vk_Result_to_str(result));
+             simple_mtx_unlock(&real->lock);
+             p_atomic_dec(&real->u.real.map_count);
+             return NULL;
+          }
+-         if (unlikely(zink_debug & ZINK_DEBUG_MAP)) {
+-            p_atomic_add(&screen->mapped_vram, real->base.base.size);
+-            mesa_loge("NEW MAP(%"PRIu64") TOTAL(%"PRIu64")", real->base.base.size, screen->mapped_vram);
++         if (!real->u.real.cpu_ptr) {
++            if (unlikely(zink_debug & ZINK_DEBUG_MAP)) {
++               p_atomic_add(&screen->mapped_vram, real->base.base.size);
++               mesa_loge("NEW MAP(%"PRIu64") TOTAL(%"PRIu64")", real->base.base.size, screen->mapped_vram);
++            }
++            p_atomic_set(&real->u.real.cpu_ptr, cpu);
+          }
+-         p_atomic_set(&real->u.real.cpu_ptr, cpu);
+       }
+       simple_mtx_unlock(&real->lock);
+    }
 diff --git a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
 index b0906bf..e54e6dd 100755
 --- a/src/gallium/drivers/zink/zink_instance.py
@@ -736,6 +817,20 @@ index fba05a0..c088ee1 100644
  };
  
  struct kopper_displaytarget
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index b90ff5e..05a8d86 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2422,6 +2422,9 @@ zink_buffer_map(struct pipe_context *pctx,
+                         (struct pipe_resource **)&trans->staging_res, (void **)&ptr);
+             trans->offset = offset;
+          }
++         /* No memory, or none that could be mapped, for the temporary buffer. */
++         if (!trans->staging_res)
++            goto fail;
+          res = zink_resource(trans->staging_res);
+          usage |= PIPE_MAP_UNSYNCHRONIZED;
+          map_offset = trans->offset;
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
 index 52c70ac..f668914 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
