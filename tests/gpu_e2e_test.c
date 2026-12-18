@@ -12,6 +12,7 @@
  *      - glTexImage2D + glTexSubImage2D, read back exactly
  *      - mapped buffers made and deleted again and again keep their contents
  *      - the same from two threads, with contexts of their own and shared
+ *      - more mapped memory than the device's window holds: the map fails, nothing crashes
  */
 
 #include <dlfcn.h>
@@ -394,6 +395,48 @@ test_mapped_buffers(void)
     return 0;
 }
 
+/* More mapped memory than the window the device maps it through holds: a map
+ * that does not fit fails (glMapBufferRange gives NULL), nothing crashes, and
+ * once the buffers are deleted their part of the window serves again. */
+static int
+test_window_runs_out(void)
+{
+    enum { MAX = 256, WORDS = 1 << 20 }; /* up to 256 buffers of 4 MiB: 1 GiB */
+    GLuint buf[MAX];
+    int made = 0, failed = 0;
+    glGenBuffers(MAX, buf);
+    for (; made < MAX; made++) {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, buf[made]);
+        glBufferData(GL_COPY_WRITE_BUFFER, WORDS * 4, NULL, GL_DYNAMIC_DRAW);
+        uint32_t *w = glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, WORDS * 4,
+                                       GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        if (!w) {
+            failed = 1;
+            break;
+        }
+        w[0] = (uint32_t)made;
+        w[WORDS - 1] = (uint32_t)made;
+        glUnmapBuffer(GL_COPY_WRITE_BUFFER);
+    }
+    while (glGetError() != GL_NO_ERROR)
+        ;
+    glDeleteBuffers(MAX, buf);
+    glFinish();
+    /* What was given back maps again: as many buffers as fitted before. */
+    glGenBuffers(MAX, buf);
+    for (int n = 0; n < made; n++)
+        if (fill_buffer(buf[n], 500 + n, WORDS) || check_buffer(buf[n], 500 + n, WORDS))
+            return 1;
+    glDeleteBuffers(MAX, buf);
+    glFinish();
+    if (failed)
+        printf("gpu-e2e: the mapping window ran out after %d buffers of 4 MiB; "
+               "the map that did not fit failed, and the window served again\n", made);
+    else
+        printf("gpu-e2e: %d buffers of 4 MiB mapped; the window served again\n", made);
+    return 0;
+}
+
 /* Two threads, each with a context of its own, upload and read back at the
  * same time, as a browser's page renderer and its WebGL do. */
 struct upload_thread {
@@ -531,6 +574,10 @@ test_egl_gles3(void)
     if (test_mapped_buffers() != 0)
         return 1;
     if (test_texture_uploads() != 0)
+        return 1;
+    /* The software driver's memory is the app's own: running it out is not a
+     * window's limit, and is not what this checks. */
+    if (strstr((const char *)glGetString(GL_RENDERER), "Venus") && test_window_runs_out() != 0)
         return 1;
     if (test_threads(dpy, cfg, EGL_NO_CONTEXT) != 0)
         return 1;
