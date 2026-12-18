@@ -676,6 +676,30 @@ index d3c977a..08865cc 100644
  
     if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
        tc_clear_driver_thread(tc);
+diff --git a/src/gallium/drivers/llvmpipe/lp_texture.c b/src/gallium/drivers/llvmpipe/lp_texture.c
+index cce1610..2de2a50 100644
+--- a/src/gallium/drivers/llvmpipe/lp_texture.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture.c
+@@ -1312,6 +1312,8 @@ static struct pipe_memory_allocation *
+ llvmpipe_allocate_memory(struct pipe_screen *_screen, uint64_t size)
+ {
+    struct llvmpipe_memory_allocation *mem = CALLOC_STRUCT(llvmpipe_memory_allocation);
++   if (!mem)
++      return NULL;
+    uint64_t alignment;
+    if (!os_get_page_size(&alignment))
+       alignment = 256;
+@@ -1342,6 +1344,10 @@ llvmpipe_allocate_memory(struct pipe_screen *_screen, uint64_t size)
+    mtx_unlock(&screen->mem_mutex);
+ #else
+    mem->cpu_addr = malloc(mem->size);
++   if (!mem->cpu_addr) {
++      FREE(mem);
++      return NULL;
++   }
+ #endif
+ 
+    return (struct pipe_memory_allocation *)mem;
 diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
 index 2afa092..e25c76e 100644
 --- a/src/gallium/drivers/zink/zink_bo.c
