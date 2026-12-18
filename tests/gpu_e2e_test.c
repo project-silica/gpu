@@ -395,11 +395,13 @@ test_mapped_buffers(void)
     return 0;
 }
 
-/* More mapped memory than the window the device maps it through holds: a map
- * that does not fit fails (glMapBufferRange gives NULL), nothing crashes, and
- * once the buffers are deleted their part of the window serves again. */
+/* More mapped memory than there is: through a GPU, more than the window the
+ * device maps it through holds; in the software driver, whose buffers are the
+ * app's own memory, more than the app has. A buffer that does not fit fails
+ * (GL_OUT_OF_MEMORY, or glMapBufferRange gives NULL), nothing crashes, and once
+ * the buffers are deleted what they held serves again. */
 static int
-test_window_runs_out(void)
+test_memory_runs_out(const char *what)
 {
     enum { MAX = 256, WORDS = 1 << 20 }; /* up to 256 buffers of 4 MiB: 1 GiB */
     GLuint buf[MAX];
@@ -408,6 +410,10 @@ test_window_runs_out(void)
     for (; made < MAX; made++) {
         glBindBuffer(GL_COPY_WRITE_BUFFER, buf[made]);
         glBufferData(GL_COPY_WRITE_BUFFER, WORDS * 4, NULL, GL_DYNAMIC_DRAW);
+        if (glGetError() == GL_OUT_OF_MEMORY) {
+            failed = 1;
+            break;
+        }
         uint32_t *w = glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, WORDS * 4,
                                        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
         if (!w) {
@@ -430,10 +436,10 @@ test_window_runs_out(void)
     glDeleteBuffers(MAX, buf);
     glFinish();
     if (failed)
-        printf("gpu-e2e: the mapping window ran out after %d buffers of 4 MiB; "
-               "the map that did not fit failed, and the window served again\n", made);
+        printf("gpu-e2e: %s ran out after %d buffers of 4 MiB; "
+               "the buffer that did not fit failed, and %s served again\n", what, made, what);
     else
-        printf("gpu-e2e: %d buffers of 4 MiB mapped; the window served again\n", made);
+        printf("gpu-e2e: %d buffers of 4 MiB mapped; %s served again\n", made, what);
     return 0;
 }
 
@@ -575,9 +581,8 @@ test_egl_gles3(void)
         return 1;
     if (test_texture_uploads() != 0)
         return 1;
-    /* The software driver's memory is the app's own: running it out is not a
-     * window's limit, and is not what this checks. */
-    if (strstr((const char *)glGetString(GL_RENDERER), "Venus") && test_window_runs_out() != 0)
+    if (test_memory_runs_out(strstr((const char *)glGetString(GL_RENDERER), "Venus")
+                                 ? "the mapping window" : "the app's memory") != 0)
         return 1;
     if (test_threads(dpy, cfg, EGL_NO_CONTEXT) != 0)
         return 1;
