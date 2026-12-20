@@ -32,6 +32,15 @@ for arg in "$@"; do
   esac
 done
 
+if [ "$BUNDLE" = 1 ]; then
+  SEED=${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}
+  [ -f "$SEED" ] || { echo "error: --bundle requires the workshop signing seed or SILICA_BOOT_SEED" >&2; exit 1; }
+  # Sign with the checked-out package format, never a stale executable.
+  PKGMAKE=$WS/target/host-tools/release/pkgmake
+  (cd "$WS/os" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$WS/target/host-tools" \
+    cargo build --offline --locked --release -q -p silica-host --bin pkgmake)
+fi
+
 [ -x "$LLVM_BIN/clang" ] || { echo "error: missing $LLVM_BIN/clang (run ./tools/toolchain.sh first)" >&2; exit 1; }
 [ -f "$SYSROOT/lib/ld-silica.so" ] || { echo "error: missing $SYSROOT/lib/ld-silica.so (run ./tools/toolchain.sh first)" >&2; exit 1; }
 [ -d "$GPU_DIR/third_party/mesa/src" ] || { echo "error: missing $GPU_DIR/third_party/mesa (run git submodule update --init)" >&2; exit 1; }
@@ -53,7 +62,7 @@ echo "[gpu] 1/5 building silica-gpu-ipc (amd64-projectsilica-silica)..."
 (
   cd "$GPU_DIR"
   CARGO_TARGET_DIR="$BUILD_ROOT/cargo-target" \
-    "$WS/os/tools/silica-cargo.sh" build --release --target amd64-projectsilica-silica -p silica-gpu-ipc
+    "$WS/os/tools/silica-cargo.sh" build --offline --locked --release --target amd64-projectsilica-silica -p silica-gpu-ipc
 )
 IPC_LIBDIR="$BUILD_ROOT/cargo-target/amd64-projectsilica-silica/release"
 [ -f "$IPC_LIBDIR/libsilica_gpu_ipc.a" ] || { echo "error: missing $IPC_LIBDIR/libsilica_gpu_ipc.a" >&2; exit 1; }
@@ -64,9 +73,7 @@ MESA_BUILD="$BUILD_ROOT/mesa-build"
 MESA_SOFTWARE_BUILD="$BUILD_ROOT/mesa-software-build"
 rm -rf "$MESA_SRC" "$MESA_BUILD" "$MESA_SOFTWARE_BUILD"
 mkdir -p "$BUILD_ROOT"
-cp -a "$GPU_DIR/third_party/mesa" "$MESA_SRC"
-git -C "$MESA_SRC" apply "$GPU_DIR/patches/mesa/0001-silica-venus-and-zink-support.patch"
-cp "$GPU_DIR/src/venus/vn_renderer_silica.c" "$MESA_SRC/src/virtio/vulkan/vn_renderer_silica.c"
+"$GPU_DIR/tools/prepare-mesa.sh" "$MESA_SRC"
 
 # LLVM's AMD64 code generator as a library for Silica: what the software driver
 # turns shaders into machine code with. Built once for each revision of LLVM and
@@ -195,32 +202,24 @@ for f in "$OUT_DIR/usr/local/lib/"*.so* "$OUT_DIR/gpu-e2e-test"; do
 done
 
 if [ "$BUNDLE" = 1 ]; then
-  PKGMAKE=""
-  for cand in "$WS/target/host-tools/release/pkgmake" "$WS/target/host-tools/debug/pkgmake"; do
-    if [ -x "$cand" ]; then
-      PKGMAKE="$cand"
-      break
-    fi
-  done
-  SEED="${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}"
-  if [ -x "$PKGMAKE" ] && [ -f "$SEED" ]; then
-    BUNDLE_DIR="$WS/target/bundles/silica-gpu.pkg"
-    STAGE="$BUILD_ROOT/bundle-stage"
-    rm -rf "$STAGE" "$BUNDLE_DIR"
-    mkdir -p "$STAGE" "$BUNDLE_DIR/files"
-    cp "$OUT_DIR/usr/local/lib/libvulkan.so.1" "$STAGE/libvulkan.so.1"
-    cp "$OUT_DIR/usr/local/lib/libvulkan_silica.so" "$STAGE/libvulkan_silica.so"
-    cp "$OUT_DIR/usr/local/lib/libvulkan_lvp.so" "$STAGE/libvulkan_lvp.so"
-    cp "$OUT_DIR/usr/local/lib/libEGL.so.1.0.0" "$STAGE/libEGL.so.1"
-    cp "$OUT_DIR/usr/local/lib/libGLESv2.so.2.0.0" "$STAGE/libGLESv2.so.2"
-    cp "$OUT_DIR/usr/local/lib/libgallium-25.3.6.so" "$STAGE/libgallium-25.3.6.so"
-    cp -a "$STAGE/." "$BUNDLE_DIR/files/"
-    "$PKGMAKE" keys "$SEED" "$BUNDLE_DIR/pkg.keys"
-    "$PKGMAKE" bundle "$SEED" silica-gpu "$STAGE" "$BUNDLE_DIR/manifest" "$BUNDLE_DIR/sig"
-    echo "[gpu] signed pkgstore bundle written to $BUNDLE_DIR"
+  BUNDLE_DIR="$WS/target/bundles/silica-gpu.pkg"
+  mkdir -p "$WS/target/bundles"
+  STAGE=$(mktemp -d "$WS/target/bundles/.silica-gpu.XXXXXXXX")
+  trap 'rm -rf -- "${STAGE:?}"' EXIT
+  mkdir "$STAGE/files"
+  lib=$OUT_DIR/usr/local/lib
+  cp "$lib"/{libvulkan.so.1,libvulkan_silica.so,libvulkan_lvp.so,libgallium-25.3.6.so} "$STAGE/files/"
+  cp "$lib/libEGL.so.1.0.0" "$STAGE/files/libEGL.so.1"
+  cp "$lib/libGLESv2.so.2.0.0" "$STAGE/files/libGLESv2.so.2"
+  "$PKGMAKE" keys "$SEED" "$STAGE/pkg.keys"
+  "$PKGMAKE" bundle "$SEED" silica-gpu "$STAGE/files" "$STAGE/manifest" "$STAGE/sig"
+  "$PKGMAKE" verify "$STAGE/pkg.keys" silica-gpu "$STAGE/files" "$STAGE/manifest" "$STAGE/sig"
+  if [ -d "$BUNDLE_DIR" ]; then
+    mv --exchange -T "$STAGE" "$BUNDLE_DIR"
   else
-    echo "warning: skipping --bundle (pkgmake or boot.seed not built yet)" >&2
+    mv -T "$STAGE" "$BUNDLE_DIR"
   fi
+  echo "[gpu] signed pkgstore bundle written to $BUNDLE_DIR"
 fi
 
 echo "[gpu] done -> $OUT_DIR/usr/local/lib"
