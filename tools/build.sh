@@ -16,7 +16,7 @@ set -euo pipefail
 GPU_DIR=$(cd "$(dirname "$0")/.." && pwd)
 WS=${SILICA_WS:-$(cd "$GPU_DIR/.." && pwd)}
 LLVM_BIN=${SILICA_LLVM_BIN:-$WS/target/llvm-silica/bin}
-SYSROOT=${SILICA_SYSROOT:-$WS/target/sysroot-x86_64-unknown-silica}
+SYSROOT=${SILICA_SYSROOT:-$WS/target/sysroot-amd64-projectsilica-silica}
 OUT_DIR=${SILICA_GPU_DIST:-$WS/target/gpu-dist}
 BUILD_ROOT=${SILICA_GPU_BUILD:-$WS/target/gpu-build}
 PYTHON_BIN=${SILICA_GPU_PYTHON:-}
@@ -49,13 +49,13 @@ fi
   exit 1
 }
 
-echo "[gpu] 1/5 building silica-gpu-ipc (x86_64-unknown-silica)..."
+echo "[gpu] 1/5 building silica-gpu-ipc (amd64-projectsilica-silica)..."
 (
   cd "$GPU_DIR"
   CARGO_TARGET_DIR="$BUILD_ROOT/cargo-target" \
-    "$WS/os/tools/silica-cargo.sh" build --release --target x86_64-unknown-silica -p silica-gpu-ipc
+    "$WS/os/tools/silica-cargo.sh" build --release --target amd64-projectsilica-silica -p silica-gpu-ipc
 )
-IPC_LIBDIR="$BUILD_ROOT/cargo-target/x86_64-unknown-silica/release"
+IPC_LIBDIR="$BUILD_ROOT/cargo-target/amd64-projectsilica-silica/release"
 [ -f "$IPC_LIBDIR/libsilica_gpu_ipc.a" ] || { echo "error: missing $IPC_LIBDIR/libsilica_gpu_ipc.a" >&2; exit 1; }
 
 echo "[gpu] 2/5 preparing patched Mesa 25.3.6 source tree..."
@@ -68,7 +68,7 @@ cp -a "$GPU_DIR/third_party/mesa" "$MESA_SRC"
 git -C "$MESA_SRC" apply "$GPU_DIR/patches/mesa/0001-silica-venus-and-zink-support.patch"
 cp "$GPU_DIR/src/venus/vn_renderer_silica.c" "$MESA_SRC/src/virtio/vulkan/vn_renderer_silica.c"
 
-# LLVM's x86 code generator as a library for Silica: what the software driver
+# LLVM's AMD64 code generator as a library for Silica: what the software driver
 # turns shaders into machine code with. Built once for each revision of LLVM and
 # of the C library.
 LLVM_KEY="$(git -C "$LLVM_SRC" rev-parse HEAD) $(git -C "$LLVM_SRC" diff HEAD | sha256sum | cut -d' ' -f1) $(sha256sum <"$SYSROOT/lib/libc.so" | cut -d' ' -f1)"
@@ -79,10 +79,10 @@ else
   [ -x "$LLVM_HOST_BUILD/bin/llvm-tblgen" ] || { echo "error: missing $LLVM_HOST_BUILD/bin/llvm-tblgen (run ./tools/toolchain.sh first)" >&2; exit 1; }
   rm -rf "${LLVM_LIBS:?}"
   cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$BUILD_ROOT/llvm" \
-    -DCMAKE_TOOLCHAIN_FILE="$LLVM_SRC/silica/cmake/silica-x86_64.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="$LLVM_SRC/silica/cmake/silica-amd64.cmake" \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_INSTALL_PREFIX="$LLVM_LIBS" \
-    -DLLVM_HOST_TRIPLE=x86_64-unknown-silica \
+    -DLLVM_HOST_TRIPLE=amd64-projectsilica-silica \
     -DLLVM_TARGETS_TO_BUILD=X86 \
     -DLLVM_TABLEGEN="$LLVM_HOST_BUILD/bin/llvm-tblgen" \
     -DLLVM_INCLUDE_{TOOLS,UTILS,TESTS,EXAMPLES,BENCHMARKS,DOCS}=OFF \
@@ -91,11 +91,11 @@ else
   echo "$LLVM_KEY" >"$LLVM_LIBS/built-from"
 fi
 
-CROSS_FILE="$BUILD_ROOT/mesa-silica-x86_64.cross"
+CROSS_FILE="$BUILD_ROOT/mesa-silica-amd64.cross"
 cat >"$CROSS_FILE" <<EOF
 [constants]
-target = ['--target=x86_64-unknown-silica', '--sysroot=$SYSROOT']
-compile = ['-march=x86-64-v3', '-fPIC', '-I$GPU_DIR/include']
+target = ['--target=amd64-projectsilica-silica', '--sysroot=$SYSROOT']
+compile = ['-fPIC', '-I$GPU_DIR/include']
 link = ['-fuse-ld=lld', '-L$IPC_LIBDIR', '-lsilica_gpu_ipc', '$SYSROOT/lib/ld-silica.so']
 
 [binaries]
@@ -115,7 +115,7 @@ cpp_link_args = link
 cmake_prefix_path = ['$LLVM_LIBS']
 
 [properties]
-cmake_toolchain_file = '$LLVM_SRC/silica/cmake/silica-x86_64.cmake'
+cmake_toolchain_file = '$LLVM_SRC/silica/cmake/silica-amd64.cmake'
 
 [cmake]
 CMAKE_FIND_ROOT_PATH = '$LLVM_LIBS'
@@ -172,18 +172,18 @@ mkdir -p "$OUT_DIR"
 DESTDIR="$OUT_DIR" meson install -C "$MESA_BUILD" --no-rebuild >/dev/null
 cp "$MESA_SOFTWARE_BUILD/src/gallium/targets/lavapipe/libvulkan_lvp.so" "$OUT_DIR/usr/local/lib/"
 
-"$LLVM_BIN/clang" --target=x86_64-unknown-silica \
+"$LLVM_BIN/clang" --target=amd64-projectsilica-silica \
   --sysroot="$SYSROOT" \
-  -march=x86-64-v3 -O2 -fPIC -fvisibility=hidden -shared \
+  -O2 -fPIC -fvisibility=hidden -shared \
   -Wl,-soname,libvulkan.so.1 -Wl,--no-undefined -fuse-ld=lld \
   "$GPU_DIR/src/vulkan_loader/vulkan_loader_silica.c" \
   -lc "$SYSROOT/lib/ld-silica.so" \
   -o "$OUT_DIR/usr/local/lib/libvulkan.so.1"
 ln -sf libvulkan.so.1 "$OUT_DIR/usr/local/lib/libvulkan.so"
 
-"$LLVM_BIN/clang" --target=x86_64-unknown-silica \
+"$LLVM_BIN/clang" --target=amd64-projectsilica-silica \
   --sysroot="$SYSROOT" \
-  -march=x86-64-v3 -O2 -fPIE -pie -fuse-ld=lld \
+  -O2 -fPIE -pie -fuse-ld=lld \
   -I "$OUT_DIR/usr/local/include" \
   -L "$OUT_DIR/usr/local/lib" \
   "$GPU_DIR/tests/gpu_e2e_test.c" \

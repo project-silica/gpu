@@ -1,14 +1,11 @@
-# Native x86_64-unknown-silica build configuration for project-silica/gpu.
+# Native amd64-projectsilica-silica build configuration for project-silica/gpu.
 # Zero hardcoded host paths, zero foreign target masquerades, zero _GNU_SOURCE.
 
-[target.x86_64-unknown-silica]
-rustflags = ["-C", "target-cpu=x86-64-v3"]
-
 [env]
-CC_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
-CXX_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
-AR_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
-RANLIB_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
-SILICA_SYSROOT = { value = "../target/sysroot-x86_64-unknown-silica", relative = true }
-CFLAGS_x86_64_unknown_silica = "--target=x86_64-unknown-silica -march=x86-64-v3 -fPIC"
-CXXFLAGS_x86_64_unknown_silica = "--target=x86_64-unknown-silica -march=x86-64-v3 -fPIC"
+CC_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
+CXX_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
+AR_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
+RANLIB_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
+SILICA_SYSROOT = { value = "../target/sysroot-amd64-projectsilica-silica", relative = true }
+CFLAGS_amd64_projectsilica_silica = "--target=amd64-projectsilica-silica -fPIC"
+CXXFLAGS_amd64_projectsilica_silica = "--target=amd64-projectsilica-silica -fPIC"
