@@ -31,7 +31,7 @@ Prerequisites:
 cargo test --workspace
 ```
 
-### Offline Cross-Build & Signed `pkgstore` Bundle (`x86_64-unknown-silica`)
+### Offline Cross-Build & Signed `pkgstore` Bundle (`amd64-projectsilica-silica`)
 ```sh
 ./tools/build.sh --bundle
 ```
