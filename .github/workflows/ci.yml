@@ -32,7 +32,9 @@ jobs:
           done
       - name: Run host unit tests
         working-directory: gpu
-        run: cargo test --workspace
+        run: |
+          bash tests/prepare-mesa.sh
+          cargo test --locked --offline --workspace
       - name: Format & Clippy check
         working-directory: gpu
         run: |

@@ -25,10 +25,19 @@ Prerequisites:
 1. Build Silica's native LLVM, C11/C++20 sysroot (`project-silica/mlibc`), and Rust toolchain (`project-silica/rust`) via `./tools/toolchain.sh`.
 2. Initialize the pinned Mesa 25.3.6 submodule: `git submodule update --init --depth 1 third_party/mesa`.
 3. Ensure Python 3 has `mako`, `pyyaml`, and `packaging` (for Meson codegen).
+4. For signing, use the workshop key created by the first image build or set
+   `SILICA_BOOT_SEED` to an existing private seed file. Replacing an existing
+   bundle uses GNU coreutils `mv --exchange` on the same filesystem.
+
+The builder exports the recorded Mesa commit to a fresh directory, then
+applies Silica's patches there. It checks the submodule revision and leaves
+local edits and untracked files out of the build. Use `./tools/build.sh`
+without `--bundle` to build the test binaries without signing.
 
 ### Host Unit Tests
 ```sh
-cargo test --workspace
+bash tests/prepare-mesa.sh
+cargo test --locked --offline --workspace
 ```
 
 ### Offline Cross-Build & Signed `pkgstore` Bundle (`amd64-projectsilica-silica`)
