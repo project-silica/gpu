@@ -1,10 +1,3 @@
-//! Capability-native C-ABI client library for Silica OS `silica.gpu.{Device,Context,Buffer,Fence}`
-//! and `silica.ui.Surface::attach_gpu_buffer`.
-//!
-//! Exposes a clean C ABI (`include/silica_gpu_ipc.h`) consumed directly by Mesa Venus
-//! (`vn_renderer_silica.c`) and ANGLE Vulkan (`DisplayVkSilica.cpp`) — zero Linux DRM,
-//! zero `/dev/dri`, zero ioctls, zero DMA-BUF file descriptors.
-
 #![allow(unexpected_cfgs, clippy::missing_safety_doc, clippy::boxed_local)]
 
 use core::ffi::{c_char, c_int, c_void};
@@ -52,7 +45,6 @@ pub struct SilicaGpuCapsetInfo {
     pub max_size: u32,
 }
 
-/// Power-of-two Frame size order (`bits >= 12`) large enough to hold `size` bytes.
 pub fn frame_bits_for_size(size: u64) -> Option<u8> {
     if size == 0 || size > (1u64 << 32) {
         return None;
@@ -186,7 +178,6 @@ mod imp {
     ) -> Option<Box<SilicaGpuCtx>> {
         let mut guard = dev.client.lock().ok()?;
         let rep = guard.create_context(capset_id, flags, name).ok()?;
-        // 256 KiB reusable caller-paid command submission Frame (`2^18`).
         let cmd_mem = OwnedMem::new(18)?;
         let client = gpu_ctx::Client::from(NativeChannel::owned(rep.context));
         Some(Box::new(SilicaGpuCtx {
@@ -241,7 +232,6 @@ mod imp {
         }))
     }
 
-    /// Submit, and return once the device has read the commands.
     pub fn ctx_submit(ctx: &SilicaGpuCtx, commands: &[u8], ring_idx: u8) -> Result<(), c_int> {
         let mem = ctx.cmd_mem.lock().map_err(|_| SILICA_GPU_ERR_IO)?;
         let frame = lend(&mem, commands)?;
@@ -252,7 +242,6 @@ mod imp {
             .map_err(|_| SILICA_GPU_ERR_IO)
     }
 
-    /// `commands` in `mem`, and a capability to read them by.
     fn lend(mem: &OwnedMem, commands: &[u8]) -> Result<CapHandle, c_int> {
         if commands.is_empty() || commands.len() > mem.len() {
             return Err(SILICA_GPU_ERR_INVALID);
@@ -263,11 +252,7 @@ mod imp {
         mem.derive_frame(false).ok_or(SILICA_GPU_ERR_NOMEM)
     }
 
-    /// Submit, and return once the device has done all that `ring_idx` was
-    /// given until then. The commands are in memory of their own: other
-    /// threads submit while this one waits.
     pub fn ctx_finish(ctx: &SilicaGpuCtx, commands: &[u8], ring_idx: u8) -> Result<(), c_int> {
-        /// The fence is complete; its driver has ended.
         const DONE: u64 = 1;
         const GONE: u64 = 2;
         let bits = frame_bits_for_size(commands.len() as u64).ok_or(SILICA_GPU_ERR_INVALID)?;
@@ -349,7 +334,6 @@ mod imp {
     }
 
     pub fn buf_destroy(mut buf: Box<SilicaGpuBuf>) {
-        // Drop CPU mapping BEFORE telling virtio-gpu to revoke/unmap the SHM sub-Frame.
         buf.peer_map = None;
         if let Ok(mut guard) = buf.client.lock() {
             let _ = guard.destroy();

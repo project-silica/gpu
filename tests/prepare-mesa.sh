@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Reproduce a gitfile submodule under a workshop that is itself a repository.
 set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd -P)
 tmp=$(mktemp -d)
