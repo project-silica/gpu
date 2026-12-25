@@ -1,7 +1,3 @@
-//! In-OS Silica QEMU verification harness for `project-silica/gpu`:
-//! exercises `silica-gpu-ipc`, `libvulkan_silica.so` (Mesa Venus ICD),
-//! and `libEGL.so` / `libGLESv2.so` (ANGLE Vulkan backend).
-
 use silica_gpu_ipc::{SilicaGpuDeviceInfo, silica_gpu_close, silica_gpu_get_info, silica_gpu_open};
 
 fn main() {

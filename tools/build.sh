@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Offline cross-build of Silica's capability-native graphics userspace stack:
-#   - `libsilica_gpu_ipc.a`   (Rust C-ABI client for `silica.gpu.*` + `Surface::attach_gpu_buffer`)
-#   - `libvulkan_silica.so`   (Mesa 25.3.6 Venus Vulkan 1.3 ICD over `silica.gpu.*`)
-#   - `libvulkan_lvp.so`      (Mesa 25.3.6 software Vulkan driver, for machines without a 3D GPU)
-#   - `libvulkan.so.1`        (Capability-native Silica Vulkan 1.3 loader)
-#   - `libgallium-25.3.6.so`  (Mesa 25.3.6 Zink OpenGL ES 3.2 -> Vulkan driver)
-#   - `libEGL.so.1`           (Mesa EGL 1.5 with native Silica surfaceless/Zink platform)
-#   - `libGLESv2.so.2`        (OpenGL ES 3.0 / 3.2 dispatch library)
-#   - `gpu-e2e-test`          (Dynamic PIE in-OS Vulkan + OpenGL ES 3.0+ E2E test)
-#
-# Usage:
-#   gpu/tools/build.sh [--bundle]
 set -euo pipefail
 
 GPU_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -35,7 +23,6 @@ done
 if [ "$BUNDLE" = 1 ]; then
   SEED=${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}
   [ -f "$SEED" ] || { echo "error: --bundle requires the workshop signing seed or SILICA_BOOT_SEED" >&2; exit 1; }
-  # Sign with the checked-out package format, never a stale executable.
   PKGMAKE=$WS/target/host-tools/release/pkgmake
   (cd "$WS/os" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$WS/target/host-tools" \
     cargo build --offline --locked --release -q -p silica-host --bin pkgmake)
@@ -75,9 +62,6 @@ rm -rf "$MESA_SRC" "$MESA_BUILD" "$MESA_SOFTWARE_BUILD"
 mkdir -p "$BUILD_ROOT"
 "$GPU_DIR/tools/prepare-mesa.sh" "$MESA_SRC"
 
-# LLVM's AMD64 code generator as a library for Silica: what the software driver
-# turns shaders into machine code with. Built once for each revision of LLVM and
-# of the C library.
 LLVM_KEY="$(git -C "$LLVM_SRC" rev-parse HEAD) $(git -C "$LLVM_SRC" diff HEAD | sha256sum | cut -d' ' -f1) $(sha256sum <"$SYSROOT/lib/libc.so" | cut -d' ' -f1)"
 if [ "$(cat "$LLVM_LIBS/built-from" 2>/dev/null)" = "$LLVM_KEY" ]; then
   echo "[gpu] 3/5 LLVM for Silica is up to date"
@@ -134,7 +118,7 @@ cpu = 'x86-64-v3'
 endian = 'little'
 EOF
 
-setup_mesa() { # <build directory> <options that differ>...
+setup_mesa() {
   local build=$1; shift
   meson setup "$build" "$MESA_SRC" \
     --cross-file "$CROSS_FILE" \
@@ -165,8 +149,6 @@ setup_mesa() { # <build directory> <options that differ>...
 echo "[gpu] 4/5 building Mesa: Venus, Zink, EGL, GLESv2, and the software driver (offline)..."
 setup_mesa "$MESA_BUILD" \
   -Dvulkan-drivers=virtio -Dgallium-drivers=zink -Degl=enabled -Dgles2=enabled -Dllvm=disabled
-# The software driver is a library of its own, so that LLVM is in no program
-# that draws with a GPU.
 setup_mesa "$MESA_SOFTWARE_BUILD" \
   -Dvulkan-drivers=swrast -Dgallium-drivers=llvmpipe -Degl=disabled -Dgles2=disabled \
   -Dllvm=enabled -Dllvm-orcjit=true

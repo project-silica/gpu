@@ -1,12 +1,3 @@
-/*
- * Capability-native Silica OS renderer backend for Mesa Venus Vulkan ICD.
- *
- * Speaks `silica.gpu.{Device,Context,Buffer,Fence}` directly via `silica_gpu_ipc.h`
- * (zero Linux DRM, zero `/dev/dri`, zero ioctls, zero DMA-BUF file descriptors).
- *
- * SPDX-License-Identifier: MIT
- */
-
 #include "virtio/virtio-gpu/venus_hw.h"
 #include "util/cnd_monotonic.h"
 #include "util/os_misc.h"
@@ -45,7 +36,6 @@ struct silica_renderer {
    struct vn_instance *instance;
 
    simple_mtx_t lock;
-   /* Of every sync's value; `sync_changed` when one becomes another. */
    mtx_t sync_lock;
    struct u_cnd_monotonic sync_changed;
    silica_gpu_device_t *dev;
@@ -63,13 +53,6 @@ struct silica_renderer {
    struct vn_renderer_shmem_cache shmem_cache;
    bool shmem_cache_inited;
 };
-
-/* -------------------------------------------------------------------------
- * Sync (a value that only submissions and the host's caller advance)
- *
- * A submission that advances syncs is finished when silica_submit returns, so
- * none is ever on its way and there is nothing but the value to wait on.
- * ------------------------------------------------------------------------- */
 
 static VkResult
 silica_sync_create(struct vn_renderer *renderer,
@@ -134,10 +117,6 @@ silica_sync_write(struct vn_renderer *renderer,
    silica_sync_set(renderer, sync, val);
    return VK_SUCCESS;
 }
-
-/* -------------------------------------------------------------------------
- * BO (device memory allocations)
- * ------------------------------------------------------------------------- */
 
 static VkResult
 silica_bo_create_from_device_memory(
@@ -245,10 +224,6 @@ silica_bo_invalidate(struct vn_renderer *renderer,
    __atomic_thread_fence(__ATOMIC_ACQUIRE);
 }
 
-/* -------------------------------------------------------------------------
- * Shmem (Venus command rings and reply buffers, holder-paid Guest blobs)
- * ------------------------------------------------------------------------- */
-
 static void
 silica_shmem_destroy_now(struct vn_renderer *renderer,
                          struct vn_renderer_shmem *_shmem)
@@ -312,10 +287,6 @@ silica_shmem_create(struct vn_renderer *renderer, size_t size)
    return &shmem->base;
 }
 
-/* -------------------------------------------------------------------------
- * Command Submit & Wait
- * ------------------------------------------------------------------------- */
-
 static VkResult
 silica_submit(struct vn_renderer *renderer,
               const struct vn_renderer_submit *submit)
@@ -333,7 +304,6 @@ silica_submit(struct vn_renderer *renderer,
    return VK_SUCCESS;
 }
 
-/* Whether the syncs have their values: all of them, or with `wait_any` one. */
 static bool
 silica_reached(const struct vn_renderer_wait *wait)
 {
@@ -367,10 +337,6 @@ silica_wait(struct vn_renderer *renderer, const struct vn_renderer_wait *wait)
    mtx_unlock(&sr->sync_lock);
    return reached ? VK_SUCCESS : VK_TIMEOUT;
 }
-
-/* -------------------------------------------------------------------------
- * Lifecycle
- * ------------------------------------------------------------------------- */
 
 static void
 silica_destroy(struct vn_renderer *renderer, const VkAllocationCallbacks *alloc)

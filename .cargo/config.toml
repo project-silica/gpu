@@ -1,6 +1,3 @@
-# Native amd64-projectsilica-silica build configuration for project-silica/gpu.
-# Zero hardcoded host paths, zero foreign target masquerades, zero _GNU_SOURCE.
-
 [env]
 CC_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
 CXX_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }

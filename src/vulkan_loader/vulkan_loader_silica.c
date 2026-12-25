@@ -1,15 +1,3 @@
-/*
- * Capability-native Vulkan 1.3 loader (`libvulkan.so.1`) for Silica OS.
- *
- * Unlike desktop Vulkan loaders that scan ambient filesystem paths
- * (`/usr/share/vulkan/icd.d`), Silica processes receive GPU access purely
- * through capabilities (`SLOT_GPU` + capability-scoped `rtld` library namespace).
- * This loader opens one driver via `dlopen`, negotiates ICD interface v7, and
- * forwards Vulkan global/instance/device entrypoints directly without handle
- * wrapping overhead. The driver is the first of `drivers` that has a device:
- * the GPU's where there is one to draw with, else the software one.
- */
-
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -72,7 +60,6 @@ static const char *const drivers[] = {
     "libvulkan_lvp.so",
 };
 
-/* What the probe asks an instance for: nothing. */
 struct VkInstanceCreateInfo {
     int32_t sType;
     const void *pNext;
@@ -342,7 +329,6 @@ vkCreateDevice(
     (void)pCreateInfo;
     (void)pAllocator;
     (void)pDevice;
-    /* Callers resolve vkCreateDevice via vkGetInstanceProcAddr(instance, "vkCreateDevice"). */
     return VK_ERROR_INITIALIZATION_FAILED;
 }
 

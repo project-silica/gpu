@@ -1,20 +1,3 @@
-/*
- * End-to-end in-OS Silica QEMU verification binary for `project-silica/gpu`.
- *
- * Exercises:
- *   1. `libvulkan.so.1` -> `libvulkan_silica.so` (Mesa Venus ICD over `silica.gpu.*`)
- *      - vkEnumerateInstanceVersion / vkCreateInstance / vkEnumeratePhysicalDevices
- *      - vkGetPhysicalDeviceProperties / vkCreateDevice / vkDeviceWaitIdle
- *   2. `libEGL.so.1` + `libGLESv2.so.2` (Mesa Zink OpenGL ES 3.0+ over Vulkan)
- *      - eglGetDisplay / eglInitialize / eglChooseConfig / eglCreatePbufferSurface
- *      - eglCreateContext(GLES 3.0) / eglMakeCurrent / glGetString
- *      - glClearColor + glClear + glReadPixels pixel-exact verification
- *      - glTexImage2D + glTexSubImage2D, read back exactly
- *      - mapped buffers made and deleted again and again keep their contents
- *      - the same from two threads, with contexts of their own and shared
- *      - more mapped memory than the device's window holds: the map fails, nothing crashes
- */
-
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -221,9 +204,6 @@ test_vulkan(void)
     return 0;
 }
 
-/* What a texture of `size` x `size` RGBA texels holds after `test_texture_uploads`
- * gave it `round`: a full image, then updates of rectangles of every width and
- * height from 1 to 13 texels, packed with an unpack alignment of 1. */
 static uint8_t
 texel(int round, int x, int y, int c)
 {
@@ -264,8 +244,6 @@ check_texture(GLuint tex, int size, const uint8_t *want, const char *what)
     return bad != 0;
 }
 
-/* Texture uploads, whole and in part, as a UI's glyph atlas and a page
- * renderer's texture cache make them. */
 static int
 test_texture_uploads(void)
 {
@@ -320,9 +298,6 @@ test_texture_uploads(void)
     return 0;
 }
 
-/* Mapped buffers, made and deleted so that the window the device maps memory
- * through is used again and again: each keeps its own contents, written and
- * read through mappings. */
 static int
 fill_buffer(GLuint buf, uint32_t tag, uint32_t words)
 {
@@ -365,7 +340,6 @@ static int
 test_mapped_buffers(void)
 {
     enum { LIVE = 24, ROUNDS = 8 };
-    /* Sizes from 64 KiB to 4 MiB, 24 live at a time: at most 48 MiB. */
     static const uint32_t words[] = {16 << 10, 64 << 10, 256 << 10, 1 << 20, 32 << 10, 512 << 10};
     GLuint buf[LIVE];
     uint32_t tag[LIVE];
@@ -377,7 +351,6 @@ test_mapped_buffers(void)
             return 1;
     }
     for (int round = 0; round < ROUNDS; round++) {
-        /* Every other buffer is deleted and made again with another size. */
         for (int n = round % 2; n < LIVE; n += 2) {
             glDeleteBuffers(1, &buf[n]);
             glGenBuffers(1, &buf[n]);
@@ -395,15 +368,10 @@ test_mapped_buffers(void)
     return 0;
 }
 
-/* More mapped memory than there is: through a GPU, more than the window the
- * device maps it through holds; in the software driver, whose buffers are the
- * app's own memory, more than the app has. A buffer that does not fit fails
- * (GL_OUT_OF_MEMORY, or glMapBufferRange gives NULL), nothing crashes, and once
- * the buffers are deleted what they held serves again. */
 static int
 test_memory_runs_out(const char *what)
 {
-    enum { MAX = 256, WORDS = 1 << 20 }; /* up to 256 buffers of 4 MiB: 1 GiB */
+    enum { MAX = 256, WORDS = 1 << 20 };
     GLuint buf[MAX];
     int made = 0, failed = 0;
     glGenBuffers(MAX, buf);
@@ -428,7 +396,6 @@ test_memory_runs_out(const char *what)
         ;
     glDeleteBuffers(MAX, buf);
     glFinish();
-    /* What was given back maps again: as many buffers as fitted before. */
     glGenBuffers(MAX, buf);
     for (int n = 0; n < made; n++)
         if (fill_buffer(buf[n], 500 + n, WORDS) || check_buffer(buf[n], 500 + n, WORDS))
@@ -443,8 +410,6 @@ test_memory_runs_out(const char *what)
     return 0;
 }
 
-/* Two threads, each with a context of its own, upload and read back at the
- * same time, as a browser's page renderer and its WebGL do. */
 struct upload_thread {
     EGLDisplay dpy;
     EGLConfig cfg;
@@ -586,7 +551,6 @@ test_egl_gles3(void)
         return 1;
     if (test_threads(dpy, cfg, EGL_NO_CONTEXT) != 0)
         return 1;
-    /* Contexts that share their objects with this one, as a browser's are. */
     if (test_threads(dpy, cfg, ctx) != 0)
         return 1;
 
@@ -603,9 +567,6 @@ main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    /* Run EGL/GLES3 (Mesa Zink) first so cold-start Vulkan loader dispatch
-     * via vkGetInstanceProcAddr(NULL, "vkCreateInstance") + vkGetDeviceProcAddr
-     * is exercised without any prior direct vkCreateInstance call. */
     if (test_egl_gles3() != 0)
         return 1;
     if (test_vulkan() != 0)

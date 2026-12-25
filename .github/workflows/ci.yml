@@ -49,3 +49,7 @@ jobs:
             echo "ERROR: target purity violation detected" >&2
             exit 1
           fi
+  rules:
+    uses: project-silica/.github/.github/workflows/rules.yml@main
+    with:
+      rules: comments
