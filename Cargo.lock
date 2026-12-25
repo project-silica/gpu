@@ -10,10 +10,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "silica-crypto"
+name = "silica-accel"
 version = "0.0.0"
 dependencies = [
  "silica-formats",
+]
+
+[[package]]
+name = "silica-crypto"
+version = "0.0.0"
+dependencies = [
+ "silica-accel",
 ]
 
 [[package]]
@@ -46,6 +53,10 @@ name = "silica-idlc"
 version = "0.0.0"
 
 [[package]]
+name = "silica-interfaces"
+version = "0.0.0"
+
+[[package]]
 name = "silica-native"
 version = "0.0.0"
 dependencies = [
@@ -57,6 +68,7 @@ dependencies = [
 name = "silica-pkg"
 version = "0.0.0"
 dependencies = [
+ "silica-crypto",
  "silica-formats",
  "silica-fs",
  "silica-protocols",
@@ -68,6 +80,7 @@ version = "0.0.0"
 dependencies = [
  "silica-idl-rt",
  "silica-idlc",
+ "silica-interfaces",
 ]
 
 [[package]]
