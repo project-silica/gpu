@@ -20,16 +20,20 @@ for arg in "$@"; do
   esac
 done
 
+handed() {
+  local tool
+  tool=$(command -v "${!1:-}") || { echo "error: $1 must name $2" >&2; return 1; }
+  realpath -s "$tool"
+}
+SILICA_CARGO=$(handed SILICA_CARGO "the cargo that builds for Silica")
 if [ "$BUNDLE" = 1 ]; then
   SEED=${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}
   [ -f "$SEED" ] || { echo "error: --bundle requires the workshop signing seed or SILICA_BOOT_SEED" >&2; exit 1; }
-  PKGMAKE=$WS/target/host-tools/release/pkgmake
-  (cd "$WS/os" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$WS/target/host-tools" \
-    cargo build --offline --locked --release -q -p silica-host --bin pkgmake)
+  SILICA_PKGMAKE=$(handed SILICA_PKGMAKE "pkgmake, which signs a package")
 fi
 
-[ -x "$LLVM_BIN/clang" ] || { echo "error: missing $LLVM_BIN/clang (run ./tools/toolchain.sh first)" >&2; exit 1; }
-[ -f "$SYSROOT/lib/ld-silica.so" ] || { echo "error: missing $SYSROOT/lib/ld-silica.so (run ./tools/toolchain.sh first)" >&2; exit 1; }
+[ -x "$LLVM_BIN/clang" ] || { echo "error: missing $LLVM_BIN/clang, the compiler for Silica" >&2; exit 1; }
+[ -f "$SYSROOT/lib/ld-silica.so" ] || { echo "error: missing $SYSROOT/lib/ld-silica.so, the C library for Silica" >&2; exit 1; }
 [ -d "$GPU_DIR/third_party/mesa/src" ] || { echo "error: missing $GPU_DIR/third_party/mesa (run git submodule update --init)" >&2; exit 1; }
 
 if [ -z "$PYTHON_BIN" ]; then
@@ -49,7 +53,7 @@ echo "[gpu] 1/5 building silica-gpu-ipc (amd64-projectsilica-silica)..."
 (
   cd "$GPU_DIR"
   CARGO_TARGET_DIR="$BUILD_ROOT/cargo-target" \
-    "$WS/os/tools/silica-cargo.sh" build --offline --locked --release --target amd64-projectsilica-silica -p silica-gpu-ipc
+    "$SILICA_CARGO" build --offline --locked --release --target amd64-projectsilica-silica -p silica-gpu-ipc
 )
 IPC_LIBDIR="$BUILD_ROOT/cargo-target/amd64-projectsilica-silica/release"
 [ -f "$IPC_LIBDIR/libsilica_gpu_ipc.a" ] || { echo "error: missing $IPC_LIBDIR/libsilica_gpu_ipc.a" >&2; exit 1; }
@@ -67,7 +71,7 @@ if [ "$(cat "$LLVM_LIBS/built-from" 2>/dev/null)" = "$LLVM_KEY" ]; then
   echo "[gpu] 3/5 LLVM for Silica is up to date"
 else
   echo "[gpu] 3/5 building LLVM for Silica..."
-  [ -x "$LLVM_HOST_BUILD/bin/llvm-tblgen" ] || { echo "error: missing $LLVM_HOST_BUILD/bin/llvm-tblgen (run ./tools/toolchain.sh first)" >&2; exit 1; }
+  [ -x "$LLVM_HOST_BUILD/bin/llvm-tblgen" ] || { echo "error: missing $LLVM_HOST_BUILD/bin/llvm-tblgen, from a build of the compiler for Silica" >&2; exit 1; }
   rm -rf "${LLVM_LIBS:?}"
   cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$BUILD_ROOT/llvm" \
     -DCMAKE_TOOLCHAIN_FILE="$LLVM_SRC/silica/cmake/silica-amd64.cmake" \
@@ -193,9 +197,9 @@ if [ "$BUNDLE" = 1 ]; then
   cp "$lib"/{libvulkan.so.1,libvulkan_silica.so,libvulkan_lvp.so,libgallium-25.3.6.so} "$STAGE/files/"
   cp "$lib/libEGL.so.1.0.0" "$STAGE/files/libEGL.so.1"
   cp "$lib/libGLESv2.so.2.0.0" "$STAGE/files/libGLESv2.so.2"
-  "$PKGMAKE" keys "$SEED" "$STAGE/pkg.keys"
-  "$PKGMAKE" bundle "$SEED" silica-gpu "$STAGE/files" "$STAGE/manifest" "$STAGE/sig"
-  "$PKGMAKE" verify "$STAGE/pkg.keys" silica-gpu "$STAGE/files" "$STAGE/manifest" "$STAGE/sig"
+  "$SILICA_PKGMAKE" keys "$SEED" "$STAGE/pkg.keys"
+  "$SILICA_PKGMAKE" bundle "$SEED" silica-gpu "$STAGE/files" "$STAGE/manifest" "$STAGE/sig"
+  "$SILICA_PKGMAKE" verify "$STAGE/pkg.keys" silica-gpu "$STAGE/files" "$STAGE/manifest" "$STAGE/sig"
   if [ -d "$BUNDLE_DIR" ]; then
     mv --exchange -T "$STAGE" "$BUNDLE_DIR"
   else

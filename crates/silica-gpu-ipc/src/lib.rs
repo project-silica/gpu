@@ -246,9 +246,7 @@ mod imp {
         if commands.is_empty() || commands.len() > mem.len() {
             return Err(SILICA_GPU_ERR_INVALID);
         }
-        unsafe {
-            ptr::copy_nonoverlapping(commands.as_ptr(), mem.as_mut_ptr(), commands.len());
-        }
+        mem.region().write_bytes(0, commands);
         mem.derive_frame(false).ok_or(SILICA_GPU_ERR_NOMEM)
     }
 
@@ -437,7 +435,7 @@ mod imp {
     pub fn ctx_destroy(_ctx: Box<SilicaGpuCtx>) {}
 }
 
-pub use imp::{SilicaFrame, SilicaGpuBuf, SilicaGpuCtx, SilicaGpuDevice};
+pub use imp::{SilicaFrame, SilicaGpuBuf, SilicaGpuCtx, SilicaGpuDevice, get_info, open_device};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn silica_gpu_open(cap_slot: u64) -> *mut SilicaGpuDevice {

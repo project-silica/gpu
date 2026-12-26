@@ -22,11 +22,12 @@ Capability-native hardware Vulkan 1.3 and OpenGL ES 3.0 / 3.2 shared-library sta
 ## Building from Docs
 
 Prerequisites:
-1. Build Silica's native LLVM, C11/C++20 sysroot (`project-silica/mlibc`), and Rust toolchain (`project-silica/rust`) via `./tools/toolchain.sh`.
+1. Clone the repository in a workspace of `project-silica/workshop` (`dev sync gpu`), with the compiler for Silica in `../target/llvm-silica`, `../target/sysroot-amd64-projectsilica-silica` and the toolchain `silica-native`. `SILICA_CARGO` names the cargo that builds for Silica with it.
 2. Initialize the pinned Mesa 25.3.6 submodule: `git submodule update --init --depth 1 third_party/mesa`.
 3. Ensure Python 3 has `mako`, `pyyaml`, and `packaging` (for Meson codegen).
 4. For signing, use the workshop key created by the first image build or set
-   `SILICA_BOOT_SEED` to an existing private seed file. Replacing an existing
+   `SILICA_BOOT_SEED` to an existing private seed file, and name `pkgmake` in
+   `SILICA_PKGMAKE`. Replacing an existing
    bundle uses GNU coreutils `mv --exchange` on the same filesystem.
 
 The builder exports the recorded Mesa commit to a fresh directory, then
@@ -36,13 +37,15 @@ without `--bundle` to build the test binaries without signing.
 
 ### Host Unit Tests
 ```sh
-bash tests/prepare-mesa.sh
-cargo test --locked --offline --workspace
+cargo test --locked --offline
 ```
+
+`dev test gpu` runs these and everything else a change must hold, and builds the
+crates for Silica. Mesa itself is built by `tools/build.sh` only.
 
 ### Offline Cross-Build & Signed `pkgstore` Bundle (`amd64-projectsilica-silica`)
 ```sh
-./tools/build.sh --bundle
+SILICA_CARGO=<cargo for Silica> SILICA_PKGMAKE=<pkgmake> ./tools/build.sh --bundle
 ```
 Outputs stripped shared libraries (`libvulkan.so.1`, `libvulkan_silica.so`, `libEGL.so.1`, `libGLESv2.so.2`, `libgallium-25.3.6.so`), headers, and `gpu-e2e-test` to `../target/gpu-dist/` and the signed `pkgstore` bundle to `../target/bundles/silica-gpu.pkg/`.
 
