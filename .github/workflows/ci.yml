@@ -12,13 +12,3 @@ jobs:
     with:
       repo: gpu
       compiler: true
-  asked:
-    name: Host tests & target purity
-    needs: check
-    if: always()
-    runs-on: ubuntu-26.04
-    timeout-minutes: 1
-    steps:
-      - run: test "$CHECK" = success
-        env:
-          CHECK: ${{ needs.check.result }}
