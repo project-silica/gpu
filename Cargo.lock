@@ -21,6 +21,7 @@ name = "silica-crypto"
 version = "0.0.0"
 dependencies = [
  "silica-accel",
+ "silica-formats",
 ]
 
 [[package]]
@@ -38,7 +39,6 @@ dependencies = [
 name = "silica-gpu-ipc"
 version = "0.1.0"
 dependencies = [
- "silica-idl-rt",
  "silica-native",
  "silica-pkg",
  "silica-protocols",

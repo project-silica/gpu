@@ -7,3 +7,6 @@ description = "In-OS Silica QEMU verification harness for Mesa Venus Vulkan ICD 
 
 [dependencies]
 silica-gpu-ipc = { path = "../silica-gpu-ipc" }
+
+[package.metadata.silica]
+targets = ["amd64-projectsilica-silica"]

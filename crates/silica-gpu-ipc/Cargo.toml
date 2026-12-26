@@ -8,8 +8,10 @@ description = "Capability-native C-ABI client for Silica OS silica.gpu.{Device,C
 [lib]
 crate-type = ["rlib", "staticlib"]
 
-[dependencies]
-silica-idl-rt = { path = "../../../idl/rt" }
+[target.'cfg(target_os = "silica")'.dependencies]
 silica-native = { path = "../../../system/native" }
-silica-protocols = { path = "../../../system/protocols" }
 silica-pkg = { path = "../../../system/storage/pkg" }
+silica-protocols = { path = "../../../system/protocols" }
+
+[package.metadata.silica]
+targets = ["amd64-projectsilica-silica"]

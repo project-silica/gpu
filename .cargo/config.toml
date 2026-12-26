@@ -1,8 +1,0 @@
-[env]
-CC_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
-CXX_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
-AR_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
-RANLIB_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
-SILICA_SYSROOT = { value = "../target/sysroot-amd64-projectsilica-silica", relative = true }
-CFLAGS_amd64_projectsilica_silica = "--target=amd64-projectsilica-silica -fPIC"
-CXXFLAGS_amd64_projectsilica_silica = "--target=amd64-projectsilica-silica -fPIC"

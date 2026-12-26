@@ -1,55 +1,14 @@
 name: CI
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
-
+  push:
+    branches: [main]
 permissions:
   contents: read
-
 jobs:
   check:
-    name: Host tests & target purity
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: gpu
-          submodules: false
-      - name: Checkout sibling Silica repos
-        env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          set -euo pipefail
-          for r in idl kernel system mlibc; do
-            if [ -n "$BRANCH" ] && [ "$BRANCH" != main ] && git ls-remote --exit-code --heads "https://github.com/project-silica/$r" "$BRANCH" >/dev/null 2>&1; then
-              git clone --quiet --depth 1 --branch "$BRANCH" "https://github.com/project-silica/$r" "$r"
-            else
-              git clone --quiet --depth 1 "https://github.com/project-silica/$r" "$r"
-            fi
-          done
-      - name: Run host unit tests
-        working-directory: gpu
-        run: |
-          bash tests/prepare-mesa.sh
-          cargo test --locked --offline --workspace
-      - name: Format & Clippy check
-        working-directory: gpu
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-      - name: Target purity check
-        working-directory: gpu
-        run: |
-          if grep -rnE --exclude-dir=target --exclude-dir=third_party \
-            'unknown-none-elf|generic-gnu|-D__linux__|-D_GNU_SOURCE|"os"[[:space:]]*:[[:space:]]*"hermit"|/home/[A-Za-z0-9._-]+/' \
-            .cargo crates include patches src tests tools; then
-            echo "ERROR: target purity violation detected" >&2
-            exit 1
-          fi
-  rules:
-    uses: project-silica/.github/.github/workflows/rules.yml@main
+    uses: project-silica/.github/.github/workflows/alone.yml@main
     with:
-      rules: comments
+      repo: gpu
+      compiler: true
